@@ -66,8 +66,6 @@ public class Department {
         this.name = name;
     }
 
-    // TODO(S15P11B106-51): 매니저 지정 시 DataIntegrityViolationException ->
-    // 409 DEPARTMENT 관리자 중복 지정 변환은 Service 레이어에서 처리한다.
     public void assignManager(Member manager) {
         this.manager = manager;
     }
