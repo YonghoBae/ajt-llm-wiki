@@ -54,7 +54,7 @@ public class Department {
     }
 
     private Department(String name, Member manager) {
-        this.name = name;
+        this.name = validateName(name);
         this.manager = manager;
     }
 
@@ -63,10 +63,13 @@ public class Department {
     }
 
     public void rename(String name) {
-        this.name = name;
+        this.name = validateName(name);
     }
 
     public void assignManager(Member manager) {
+        if (manager == null) {
+            throw new IllegalArgumentException("관리자는 필수 선택 항목입니다.");
+        }
         this.manager = manager;
     }
 
@@ -84,5 +87,23 @@ public class Department {
 
     public Member getManager() {
         return manager;
+    }
+
+    public static String normalizeName(String name) {
+        if (name == null) {
+            throw new IllegalArgumentException("부서명은 필수 입력 항목입니다.");
+        }
+
+        String trimmedName = name.trim();
+        if (trimmedName.isBlank()) {
+            throw new IllegalArgumentException("부서명은 필수 입력 항목입니다.");
+        }
+
+        // API 입력값의 앞뒤 공백은 같은 부서명으로 취급해 중복과 표시 흔들림을 줄인다.
+        return trimmedName;
+    }
+
+    private static String validateName(String name) {
+        return normalizeName(name);
     }
 }

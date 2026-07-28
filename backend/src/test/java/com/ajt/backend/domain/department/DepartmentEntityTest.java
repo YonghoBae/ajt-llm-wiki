@@ -68,6 +68,34 @@ class DepartmentEntityTest {
     }
 
     @Test
+    void departmentNameMustNotBeBlank() {
+        assertThrows(IllegalArgumentException.class, () -> Department.create(null, null));
+        assertThrows(IllegalArgumentException.class, () -> Department.create("", null));
+        assertThrows(IllegalArgumentException.class, () -> Department.create("   ", null));
+    }
+
+    @Test
+    void departmentNameIsTrimmed() {
+        Department department = Department.create(" 개발팀 ", null);
+
+        assertEquals("개발팀", department.getName());
+    }
+
+    @Test
+    void renameRequiresNonBlankName() {
+        Department department = persistDepartment("개발팀");
+
+        assertThrows(IllegalArgumentException.class, () -> department.rename("   "));
+    }
+
+    @Test
+    void assignManagerRequiresManager() {
+        Department department = persistDepartment("개발팀");
+
+        assertThrows(IllegalArgumentException.class, () -> department.assignManager(null));
+    }
+
+    @Test
     void managerCanManageOnlyOneDepartment() {
         Department firstDepartment = persistDepartment("개발팀");
         Member manager = persistMember(firstDepartment, "김관리");

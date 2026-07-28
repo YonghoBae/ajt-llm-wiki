@@ -11,6 +11,8 @@ public enum ErrorCode {
 
     DEPARTMENT_NOT_FOUND(HttpStatus.NOT_FOUND, "부서를 찾을 수 없습니다."),
     DEPARTMENT_NAME_DUPLICATED(HttpStatus.CONFLICT, "이미 사용 중인 부서 이름입니다."),
+    DEPARTMENT_MANAGER_INVALID(HttpStatus.BAD_REQUEST, "부서 관리자로 지정할 수 없는 사용자입니다."),
+    DEPARTMENT_MANAGER_DUPLICATED(HttpStatus.CONFLICT, "이미 다른 부서를 담당 중인 관리자입니다."),
     DEPARTMENT_IN_USE(HttpStatus.CONFLICT, "다른 데이터에서 사용 중인 부서는 삭제할 수 없습니다.");
 
     private final HttpStatus status;
