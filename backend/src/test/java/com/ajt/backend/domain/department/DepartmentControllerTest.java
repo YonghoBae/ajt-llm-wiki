@@ -24,6 +24,7 @@ import com.ajt.backend.global.error.RestAccessDeniedHandler;
 import com.ajt.backend.global.error.RestAuthenticationEntryPoint;
 import com.ajt.backend.global.error.SecurityErrorResponseWriter;
 import java.util.List;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -40,6 +41,7 @@ import org.springframework.test.web.servlet.MockMvc;
         RestAccessDeniedHandler.class,
         SecurityErrorResponseWriter.class
 })
+@DisplayName("부서 컨트롤러 API 응답 테스트")
 class DepartmentControllerTest {
 
     @Autowired
@@ -49,6 +51,7 @@ class DepartmentControllerTest {
     private DepartmentService departmentService;
 
     @Test
+    @DisplayName("회원가입용 부서 목록은 인증 없이 items 배열로 응답한다")
     void getSignupDepartmentsReturnsItems() throws Exception {
         when(departmentService.getSignupDepartments()).thenReturn(new SignupDepartmentListResponse(List.of(
                 new SignupDepartmentResponse("1", "개발부")
@@ -62,6 +65,7 @@ class DepartmentControllerTest {
 
     @Test
     @WithMockUser
+    @DisplayName("관리자 부서 목록은 부서와 지정 관리자 요약 정보를 응답한다")
     void getDepartmentsReturnsManagerSummary() throws Exception {
         when(departmentService.getDepartments()).thenReturn(new DepartmentListResponse(List.of(
                 new DepartmentResponse("1", "개발부", new DepartmentManagerResponse("7", "김관리"))
@@ -76,6 +80,7 @@ class DepartmentControllerTest {
 
     @Test
     @WithMockUser
+    @DisplayName("부서 생성 요청은 201 Created와 생성된 부서를 응답한다")
     void createDepartmentReturnsCreatedDepartment() throws Exception {
         when(departmentService.createDepartment(any(DepartmentCreateRequest.class)))
                 .thenReturn(new DepartmentResponse("1", "개발부", null));
@@ -92,6 +97,7 @@ class DepartmentControllerTest {
 
     @Test
     @WithMockUser
+    @DisplayName("부서 수정 요청은 수정된 부서와 관리자 정보를 응답한다")
     void updateDepartmentReturnsUpdatedDepartment() throws Exception {
         when(departmentService.updateDepartment(eq("1"), any(DepartmentUpdateRequest.class)))
                 .thenReturn(new DepartmentResponse("1", "개발부", new DepartmentManagerResponse("7", "김관리")));
@@ -107,6 +113,7 @@ class DepartmentControllerTest {
 
     @Test
     @WithMockUser
+    @DisplayName("부서 삭제 요청은 204 No Content를 응답한다")
     void deleteDepartmentReturnsNoContent() throws Exception {
         doNothing().when(departmentService).deleteDepartment("1");
 
@@ -116,6 +123,7 @@ class DepartmentControllerTest {
 
     @Test
     @WithMockUser
+    @DisplayName("부서 생성 요청에서 부서명이 비어 있으면 한글 Validation 오류를 응답한다")
     void createDepartmentValidatesName() throws Exception {
         mockMvc.perform(post("/api/v1/departments")
                         .contentType(MediaType.APPLICATION_JSON)

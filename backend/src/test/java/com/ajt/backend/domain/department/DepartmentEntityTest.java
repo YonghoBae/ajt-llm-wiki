@@ -10,6 +10,7 @@ import com.ajt.backend.domain.member.Member;
 import com.ajt.backend.domain.member.Role;
 import com.ajt.backend.domain.member.SignupStatus;
 import jakarta.persistence.EntityManager;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -18,12 +19,14 @@ import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
         "spring.jpa.hibernate.ddl-auto=create-drop",
         "spring.sql.init.mode=never"
 })
+@DisplayName("부서 엔티티 매핑과 도메인 규칙 테스트")
 class DepartmentEntityTest {
 
     @Autowired
     private EntityManager entityManager;
 
     @Test
+    @DisplayName("관리자 없이 부서를 생성하고 조회할 수 있다")
     void createDepartmentWithoutManager() {
         Department department = persistDepartment("개발팀");
 
@@ -38,6 +41,7 @@ class DepartmentEntityTest {
     }
 
     @Test
+    @DisplayName("부서 관리자를 지정하고 해제할 수 있다")
     void assignAndClearManager() {
         Department department = persistDepartment("개발팀");
         Member manager = persistMember(department, "김관리");
@@ -58,6 +62,7 @@ class DepartmentEntityTest {
     }
 
     @Test
+    @DisplayName("부서명은 DB에서 중복될 수 없다")
     void departmentNameMustBeUnique() {
         persistDepartment("개발팀");
 
@@ -68,6 +73,7 @@ class DepartmentEntityTest {
     }
 
     @Test
+    @DisplayName("부서명은 null, 빈 문자열, 공백만 있는 문자열일 수 없다")
     void departmentNameMustNotBeBlank() {
         assertThrows(IllegalArgumentException.class, () -> Department.create(null, null));
         assertThrows(IllegalArgumentException.class, () -> Department.create("", null));
@@ -75,6 +81,7 @@ class DepartmentEntityTest {
     }
 
     @Test
+    @DisplayName("부서명 앞뒤 공백은 제거된다")
     void departmentNameIsTrimmed() {
         Department department = Department.create(" 개발팀 ", null);
 
@@ -82,6 +89,7 @@ class DepartmentEntityTest {
     }
 
     @Test
+    @DisplayName("부서명 변경 시 공백만 있는 이름은 사용할 수 없다")
     void renameRequiresNonBlankName() {
         Department department = persistDepartment("개발팀");
 
@@ -89,6 +97,7 @@ class DepartmentEntityTest {
     }
 
     @Test
+    @DisplayName("부서 관리자 지정 시 manager는 null일 수 없다")
     void assignManagerRequiresManager() {
         Department department = persistDepartment("개발팀");
 
@@ -96,6 +105,7 @@ class DepartmentEntityTest {
     }
 
     @Test
+    @DisplayName("한 관리자는 하나의 부서만 담당할 수 있다")
     void managerCanManageOnlyOneDepartment() {
         Department firstDepartment = persistDepartment("개발팀");
         Member manager = persistMember(firstDepartment, "김관리");
