@@ -16,6 +16,10 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+/**
+ * 부서 기능의 업무 규칙을 판단하는 계층이다.
+ * 컨트롤러는 요청과 응답만 맡고, 중복 검사·관리자 자격·삭제 가능 여부는 여기서 결정한다.
+ */
 @Service
 @Transactional(readOnly = true)
 public class DepartmentService {

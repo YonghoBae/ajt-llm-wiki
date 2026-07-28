@@ -17,6 +17,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+/**
+ * 부서 API의 HTTP 입구다.
+ * 요청 검증은 DTO와 Validation이 맡고, 부서 업무 규칙은 DepartmentService에 위임한다.
+ */
 @RestController
 @RequestMapping("/api/v1")
 public class DepartmentController {
