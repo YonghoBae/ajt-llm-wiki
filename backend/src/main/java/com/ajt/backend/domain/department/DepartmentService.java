@@ -59,7 +59,7 @@ public class DepartmentService {
         try {
             return DepartmentResponse.from(departmentRepository.saveAndFlush(department));
         } catch (DataIntegrityViolationException exception) {
-            throw new BusinessException(ErrorCode.DEPARTMENT_NAME_DUPLICATED);
+            throw toDepartmentIntegrityException(exception, ErrorCode.DEPARTMENT_NAME_DUPLICATED);
         }
     }
 
@@ -86,7 +86,7 @@ public class DepartmentService {
             departmentRepository.flush();
             return DepartmentResponse.from(department);
         } catch (DataIntegrityViolationException exception) {
-            throw new BusinessException(ErrorCode.DEPARTMENT_MANAGER_DUPLICATED);
+            throw toDepartmentIntegrityException(exception, ErrorCode.DEPARTMENT_MANAGER_DUPLICATED);
         }
     }
 
@@ -165,5 +165,23 @@ public class DepartmentService {
         } catch (NumberFormatException exception) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST, message);
         }
+    }
+
+    private BusinessException toDepartmentIntegrityException(
+            DataIntegrityViolationException exception,
+            ErrorCode fallbackErrorCode
+    ) {
+        String message = exception.getMostSpecificCause().getMessage();
+        if (message != null) {
+            String lowerMessage = message.toLowerCase();
+            if (lowerMessage.contains("manager")) {
+                return new BusinessException(ErrorCode.DEPARTMENT_MANAGER_DUPLICATED);
+            }
+            if (lowerMessage.contains("name")) {
+                return new BusinessException(ErrorCode.DEPARTMENT_NAME_DUPLICATED);
+            }
+        }
+
+        return new BusinessException(fallbackErrorCode);
     }
 }
