@@ -684,7 +684,9 @@ async def bootstrap_scope(scope_key: str) -> str:
         (doc_id, scope_id, INDEX_ADDRESS, json.dumps(["목차", "허브"], ensure_ascii=False),
          content, date.today().isoformat()),
     )
-    await store_chunks(db, doc_id, chunk_text(content))
+    # 프로덕션 하이드레이션(`SpringVaultFS._insert_live`)과 같은 폴백을 쓴다 — `chunk_text`
+    # 를 직접 부르면 짧은 본문이 청크 0개가 돼 검색에서 사라진다 (2026-08-03 감사 #3).
+    await store_chunks(db, doc_id, LocalVaultFS._chunks_for_index(content))
     await db.commit()
     return scope_id
 
@@ -719,7 +721,9 @@ async def register_source(scope_key: str, document_id: str, original_file_name: 
              Path(original_file_name).stem, text,
              Path(original_file_name).suffix.lstrip(".") or "md", page_count),
         )
-    await store_chunks(db, doc_id, chunk_text(text))
+    # `bootstrap_scope` 와 같은 이유 — 짧은 원본문서(하네스 시드에서 실제로 발생)가
+    # 청크 0개로 등록돼 `search` 에서 조용히 사라지는 것을 막는다 (2026-08-03 감사 #3).
+    await store_chunks(db, doc_id, LocalVaultFS._chunks_for_index(text))
     await db.commit()
     return {"id": doc_id, "address": address, "relativePath": fs.relative_path(address)}
 
