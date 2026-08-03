@@ -35,9 +35,11 @@ MCP로 직접 호출해, Spring/MySQL 없이 값싸게 반복 검증한다.
 (`POST /api/v1/documents` → `/ai-jobs/{id}/start` → 폴링)을 사용자 확인 후 돌리는
 것이다. 하네스는 그 실기동 실패 확률을 낮추는 사전 검증 단계이지, 그것을 대체하지 않는다.
 
-## 구조적 동일성 확인 (근거)
+## 구조적 동일성 확인 (근거) — **도구·lint 로직 층에 한정**
 
-이 하네스가 프로덕션과 "얼마나 같은 구조인지"를 코드로 직접 대조했다.
+이 하네스가 프로덕션과 "얼마나 같은 구조인지"를 코드로 직접 대조했다. **아래 "같은
+코드" 대조는 도구 동작과 lint 로직 층에 대해서만 참이다** — 검색·참조 타이밍 층에는
+실재하는 divergence가 있다(2026-08-03 감사, 이 절 끝 「정직한 경계」 참조).
 
 - **도구 구현은 완전히 같은 코드.** `wiki_mcp/local_server.py:83`과
   `agent_runtime/wiki_tools.py:54`가 둘 다 `wiki_mcp/tools/__init__.py`의 같은
@@ -53,10 +55,45 @@ MCP로 직접 호출해, Spring/MySQL 없이 값싸게 반복 검증한다.
 - **lint 호출 시점**: `changes.py`에는 lint 호출이 없다. lint는 에이전트가 자발적으로
   부르는 도구일 뿐 세션 종료 시 자동 실행되지 않는다 — job 21에서 본 "반복 호출
   습성"과 일치.
-- **남는 유일한 차이**(capability 토큰·HTTP 하이드레이션)는 프로덕션 **자동 실행**
-  전용 개념이다(`X-Wiki-Capability`가 프로세스 경계를 못 넘어 in-process로 간 이유,
-  `wiki_tools.py` 헤더). "사람이 MCP로 쓰는 경로"엔 애초에 이 개념이 없으므로
-  메꿔야 할 갭이 아니다.
+- capability 토큰·HTTP 하이드레이션은 프로덕션 **자동 실행** 전용 개념이다
+  (`X-Wiki-Capability`가 프로세스 경계를 못 넘어 in-process로 간 이유, `wiki_tools.py`
+  헤더). "사람이 MCP로 쓰는 경로"엔 이 개념이 없다.
+
+### 정직한 경계 (2026-08-03 divergence 감사로 정정)
+
+**초판이 "남는 유일한 차이는 capability·하이드레이션뿐, 메꿀 갭 아님"이라고 쓴 것은
+과장이었다.** `LocalVaultFS`(하네스)와 프로덕션 `FederatedVaultFS`/`SpringVaultFS`를
+`VaultFS` 인터페이스 전 메서드에 걸쳐 대조하니, **검색·참조 타이밍 층에 실재하는
+divergence가 있다.** 하네스가 믿을 수 있는 것과 아닌 것을 분리한다.
+
+**믿을 수 있다 (LocalVaultFS ≡ 프로덕션, 같은 코드):** lint 규칙 자체(중복각주·
+dangling-link·인용문/위치 대조·각주 파싱), 도구 동작(create/edit/append/merge/delete·
+각주 재번호·edit 오류), 인용 파싱. — 지금까지 하네스가 잡은 실제 버그가 전부 이 층이다.
+
+**믿을 수 없다 (divergence):**
+- **검색 (#1, 최악).** 프로덕션 `FederatedVaultFS.search_chunks`는 **work 층=로컬 SQLite,
+  live 층=Spring 조회 API(→MySQL FULLTEXT ngram)**로 나눠 조회하고 `origin`(초안/기존)을
+  붙이며 층별 몫으로 자른다(`_allocate`, S15P11B106-154). 하네스 `LocalVaultFS`는 **전부
+  로컬 SQLite 한 번에** 검색하고 `origin`도 층 할당량도 없으며 live 페이지까지 색인한다
+  (154에서 고친 결함 재현). 토크나이저(2글자 분해)를 ngram과 맞춰 recall은 근사하지만,
+  live 검색의 랭킹은 엔진(MySQL vs SQLite)이 달라 **동일 보장 불가 — 못 메우는 구조적 갭.**
+  origin·층 할당량 같은 *모양*은 코드로 메울 수 있다.
+- **참조 타이밍 (#2).** 프로덕션엔 페이지 존재 후 참조를 다시 푸는 장치가 셋 있다
+  (`_sync_page_references`·`_ensure_body`의 read-time sync·`_hydrate_catalog`). 하네스엔
+  없다(`rebuild_index`의 1회 시드뿐). **늦게 온 소스·기존 위키 편집·다중 문서 재조정**을
+  하네스는 구조적으로 재현 못 한다 — 그 경우 정상 인용이 uncited-source/orphan-page로
+  잘못 뜬다. `stage_source` 자체가 Spring 전용이라 완전 재현 불가.
+- **짧은 페이지 색인 (#3).** `SpringVaultFS.write`는 청크 0개면 top-up하는데
+  `LocalVaultFS.write`는 안 한다 → ~32토큰 미만 페이지가 하네스에서만 검색 안 됨.
+  **코드로 메울 수 있음.**
+- **낮음**: `list_documents` 본문(프로덕션 지연 로딩 vs 하네스 즉시), `get`의 부작용
+  (프로덕션 read가 그래프 변경 vs 하네스 순수 읽기). 지연 로딩 구조라 로컬로 메우기 어려움.
+- **양쪽 다 고장**: `get_source_pages`는 `document_pages`에 INSERT하는 코드가 없어
+  하네스·프로덕션 모두 빈 결과(갈라지진 않음).
+
+**따라서 하네스는 "도구·lint 로직 단위 테스트대"로는 유효하고, "검색 품질·에이전트
+실동작 검증대"로는 아니다.** 후자는 `ai/CLAUDE.md` 수칙대로 Spring+MySQL+AI 실기동이
+맡는다 — 하네스가 그걸 대체하려는 게 아니다.
 
 ## 설계
 
