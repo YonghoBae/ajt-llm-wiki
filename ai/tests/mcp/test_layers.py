@@ -78,6 +78,18 @@ async def test_removing_an_uncommitted_page_leaves_nothing_to_hand_over(vault):
     assert [c for c in await fs.pending_changes(scope_id) if c["address"] == address] == []
 
 
+async def test_a_tiny_page_stays_searchable(vault):
+    """~32토큰 미만 짧은 페이지도 검색 색인에 남아야 한다. `LocalVaultFS.write` 가
+    `chunk_text` 를 직접 부르면 그런 본문은 청크 0개가 돼 `search` 가 조용히 못 찾는다
+    — 예전엔 `SpringVaultFS` 에만 있던 `_chunks_for_index` 폴백을 로컬로 내려 해소한
+    divergence(2026-08-03 감사, #3). 폴백이 없으면 이 검색이 빈 결과가 된다."""
+    _, scope_id, fs = vault
+    address = await fs.allocate_page(scope_id)
+    await fs.write(scope_id, address, "연차 이월 규정", title="연차", category="휴가", tags=["휴가"])
+    hits = await fs.search_chunks(scope_id, "연차", limit=5)
+    assert any(h["address"] == address for h in hits)
+
+
 async def test_removing_a_live_page_becomes_a_tombstone(vault):
     """The live file must survive until the backend commits the removal."""
     root, scope_id, fs = vault
