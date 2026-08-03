@@ -83,9 +83,17 @@ dangling-link·인용문/위치 대조·각주 파싱), 도구 동작(create/edi
   없다(`rebuild_index`의 1회 시드뿐). **늦게 온 소스·기존 위키 편집·다중 문서 재조정**을
   하네스는 구조적으로 재현 못 한다 — 그 경우 정상 인용이 uncited-source/orphan-page로
   잘못 뜬다. `stage_source` 자체가 Spring 전용이라 완전 재현 불가.
-- **짧은 페이지 색인 (#3).** `SpringVaultFS.write`는 청크 0개면 top-up하는데
-  `LocalVaultFS.write`는 안 한다 → ~32토큰 미만 페이지가 하네스에서만 검색 안 됨.
-  **코드로 메울 수 있음.**
+- **짧은 본문 색인 (#3, 수정 완료).** 프로덕션은 `_chunks_for_index`(청크 0개면 본문
+  전체를 한 청크로) 폴백을 `SpringVaultFS`에 두는데 `LocalVaultFS`엔 없어 색인 동작이
+  계층 간에 갈렸다. 폴백을 `LocalVaultFS`로 내리고 `bootstrap_scope`·`register_source`도
+  쓰게 해 통일했다(그에 따라 중복이 된 `SpringVaultFS.write` override 제거).
+  **도달 경로를 실측으로 가렸다** — 처음엔 "짧은 위키 페이지가 검색 안 됨"으로 적었으나
+  하네스 도구 경로로 확인하니 `create`가 frontmatter를 붙여 임계값을 넘겨(126자 본문 →
+  frontmatter 포함 235자·청크 1개) **페이지 경로로는 거의 재현되지 않는다.** 실제로
+  재현된 것은 **시드 경로**다: 하네스에 짧은 원본문서("12월 24일은 휴무다.")를
+  `register_source`로 넣으면 청크 0개로 등록돼 `search 휴무`가 **0건**이었고, 프로덕션
+  하이드레이션(`_insert_live`)은 top-up해서 검색됐다. 회귀 테스트
+  `test_a_short_source_stays_searchable`이 이 실측 경로를 고정한다.
 - **낮음**: `list_documents` 본문(프로덕션 지연 로딩 vs 하네스 즉시), `get`의 부작용
   (프로덕션 read가 그래프 변경 vs 하네스 순수 읽기). 지연 로딩 구조라 로컬로 메우기 어려움.
 - **양쪽 다 고장**: `get_source_pages`는 `document_pages`에 INSERT하는 코드가 없어
