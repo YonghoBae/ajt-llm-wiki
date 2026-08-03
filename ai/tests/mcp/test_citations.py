@@ -33,6 +33,17 @@ def test_quote_after_a_dash_is_kept():
     assert parsed["quote"] == "연차는 입사일을 기준으로 산정한다"
 
 
+def test_a_spaced_hyphen_in_the_filename_survives():
+    """파일명·위치 안의 공백 하이픈(`2024 - 인사규정.pdf`)이 첫 대시에서 잘리면 안 된다.
+    인용문이 이미 분리됐으므로 남은 텍스트 끝의 구분자 대시만 떼고, 이름 안의 하이픈은
+    보존한다. 안 그러면 name 이 `2024` 로 잘려 unresolved-citation 이 난다 (하네스 정적
+    리뷰, 2026-08-03)."""
+    parsed = parse_citation('2024 - 인사규정.pdf, 3장 — "연차는 입사일 기준"')
+    assert parsed["name"] == "2024 - 인사규정.pdf"
+    assert parsed["location"] == "3장"
+    assert parsed["quote"] == "연차는 입사일 기준"
+
+
 def test_quote_without_a_location():
     """Seen in the opus run: filename, dash, quote, no comma."""
     parsed = parse_citation('02-side-gigs.md — "We are not ok with this"')

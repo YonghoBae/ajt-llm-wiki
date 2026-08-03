@@ -65,11 +65,17 @@ def parse_citation(raw: str) -> dict:
     if quote_match:
         quote = quote_match.group(1).strip()
         text = text[: quote_match.start()].strip()
-    # A dash separated the quote (or a note) from the reference. `\s*` on the
-    # right, not `\s+`: once the quote is removed the dash is the last character,
-    # and requiring whitespace after it left `3장 휴가 —` as the location.
-    # Whitespace is still required on the left, so `3-1절` stays intact.
-    text = re.split(r"\s+[-–—]\s*", text, maxsplit=1)[0].strip().rstrip(",").strip()
+    # A dash separated the quote (or a note) from the reference.
+    if quote is not None:
+        # 인용문이 이미 분리됐으니 남은 텍스트 **끝의** 구분자 대시만 뗀다. 첫 대시에서
+        # 자르면 이름·위치 안의 공백 하이픈(`2024 - 인사규정.pdf`, `1980 - 2000`)이 잘려
+        # name 이 `2024` 가 되고 find_source 가 실패한다 (하네스 정적 리뷰, 2026-08-03).
+        # `\s*[-–—]\s*$`: `3장 휴가 —` 처럼 꼬리에 남은 구분자만 지운다.
+        text = re.sub(r"\s*[-–—]\s*$", "", text)
+    else:
+        # 인용문이 없으면 대시 뒤 주석을 떼어낸다. 왼쪽 `\s+` 라 `3-1절` 은 그대로 둔다.
+        text = re.split(r"\s+[-–—]\s*", text, maxsplit=1)[0]
+    text = text.strip().rstrip(",").strip()
 
     name, _, tail = text.partition(",")
     location = tail.strip()
