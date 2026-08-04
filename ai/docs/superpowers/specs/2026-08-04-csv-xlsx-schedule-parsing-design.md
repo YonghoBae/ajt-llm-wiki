@@ -1,6 +1,8 @@
 # CSV·XLSX 파싱 지원 — 설계
 
-**티켓**: 미정. 착수 전 백로그에서 관련 티켓을 먼저 찾고, 없으면 새로 만든다.
+**티켓**: [S15P11B106-159](https://ssafy.atlassian.net/browse/S15P11B106-159) — 이미 있었다.
+S15P11B106-118이 "파서 확장이 필요해 별도 처리"로 명시적으로 범위 제외했고, 그 뒤 이 티켓이
+만들어졌으나 착수되지 않은 채 남아 있었다.
 **발견**: 2026-08-04, 일정 원본문서 업로드에 CSV·XLSX 지원이 필요하다는 요청에서 시작.
 
 ## 1. 배경
@@ -8,9 +10,14 @@
 `요구사항정의서.md`의 FR-DOC-003·NFR-FILE-001은 일정 원본문서가 TXT·MD·DOCX·PDF·CSV·XLSX를
 지원해야 한다고 정한다. 백엔드(`ScheduleSourceService.java`)는 이미 CSV·XLSX 업로드를
 받아 저장한다(`text/csv`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`
-MIME 검증 통과). **막혀 있는 곳은 AI 서버뿐이다** — `ai/src/document_parser/parser.py`의
-`SUPPORTED = frozenset({".txt", ".md", ".pdf", ".docx"})`에 CSV·XLSX가 없어 이 확장자로
-들어오면 `unsupported_file_type` 에러가 난다.
+MIME 검증 통과). **막혀 있는 곳은 AI 서버 안에 두 군데다**:
+
+1. `ai/src/document_parser/parser.py`의 `SUPPORTED = frozenset({".txt", ".md", ".pdf", ".docx"})`
+   — 파서 자체가 없다
+2. `ai/src/wiki_api/routers/source_parse.py`의 `_ALLOWED_SUFFIXES["schedule"]` — 파서가
+   생겨도 이 목록에 `.csv`·`.xlsx`를 안 넣으면 이 라우터가 그전에 400으로 막는다.
+   `_ALLOWED_SUFFIXES["wiki"]`는 그대로 둔다 — FR-DOC-002·계약이 위키 원본에는 CSV·XLSX를
+   허용하지 않는다
 
 ## 2. 범위 — 실제 근거로 좁힌다
 
@@ -93,6 +100,11 @@ split이 아니라 이걸 쓴다.
 | `corrupt_workbook` | XLSX 파일 자체가 손상돼 `openpyxl`이 못 엶 |
 
 `pdf_parser`가 하듯 예외를 파서 밖으로 던지지 않고 `ParseResult(error=...)`로 감싼다.
+
+`source_parse.py`의 `_REQUEST_ERROR_CODES`(`unsupported_file_type`·`file_not_found`·
+`decode_failed` — 이 셋은 400으로 나간다)에 위 3개 코드를 추가한다. 안 넣으면 "CSV
+인코딩을 못 판별했다"·"표가 아니다" 같은 **요청 자체의 문제**가 500 `DOCUMENT_PARSE_FAILED`
+(추출 실패, 즉 우리 쪽 문제로 보이는 상태)로 잘못 분류된다.
 
 ## 6. 테스트 계획
 
