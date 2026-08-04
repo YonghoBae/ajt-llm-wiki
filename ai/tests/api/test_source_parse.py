@@ -130,6 +130,17 @@ def test_a_wiki_csv_source_is_still_rejected():
     assert response.json()["code"] == "INVALID_SOURCE_PARSE_REQUEST"
 
 
+def test_a_not_tabular_csv_is_a_bad_request_not_a_parse_failure():
+    """공백만 있는 CSV(빈 파일은 아니라 별도 검증에 걸리지 않는다)는 표로 인식될
+    내용이 없다 — 요청 자체의 문제이므로 400 이어야 한다 (Task 7 에서
+    `encoding_undetected`용으로 추가한 테스트와 짝을 이룬다)."""
+    response = _post(b"   \n  \n", "일정.csv", sourceType="schedule", sourceId="group-7",
+                     originalFileName="일정.csv", mimeType="text/csv")
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "INVALID_SOURCE_PARSE_REQUEST"
+
+
 def test_an_encoding_failure_is_a_bad_request_not_a_parse_failure():
     """인코딩을 못 판별한 것은 요청 자체의 문제다 — 500 이 아니라 400 이어야 한다."""
     response = _post(b"\x80\x81\x82\x83", "일정.csv", sourceType="schedule",
