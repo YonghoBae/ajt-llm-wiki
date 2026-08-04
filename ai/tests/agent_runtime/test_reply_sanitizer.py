@@ -48,3 +48,53 @@ def test_does_not_strip_when_first_paragraph_is_the_only_content():
 
 def test_empty_text_passthrough():
     assert sanitize_admin_reply("") == ""
+
+
+# ----- 하네스 실측으로 잡은 누출 (2026-08-04) ---------------------------------
+#
+# 강화된 `edit_instruction` 으로도 4~6회 중 1회 새는 것을 하네스에서 관측했다. 프롬프트
+# 지시는 확률적이라 이 안전망이 실제 누출 모양을 덮어야 한다. 아래 두 문자열은 실측
+# 원문이다 — 가공하지 않았다.
+
+
+def test_strips_english_jargon_paragraph_without_korean_keywords():
+    """영어 점검 문단. 한국어 키워드가 없어 그냥 통과하던 것이다.
+
+    `Everything checks out fine` 은 지시문이 금지한 「점검이 끝났다는 말로 시작」 그 자체인데
+    `error`·`오류` 같은 키워드가 없어 첫 문단 판별을 빠져나갔다.
+    """
+    text = (
+        "Everything checks out fine — index.md already reflects the current page "
+        "content correctly, so nothing more needed there.\n\n"
+        "The page already opens with a one-line summary of the Slack channel naming rule."
+    )
+    result = sanitize_admin_reply(text)
+    assert not result.startswith("Everything checks out fine")
+    assert "index.md" not in result
+    assert "one-line summary" in result
+
+
+def test_replaces_index_md_with_a_word_the_admin_knows():
+    """`index.md` 는 지우지 않고 「목차」로 바꾼다.
+
+    지우면 문장의 주어가 사라진다 — 실측에서 `document-32` 를 지웠더니 "기존 각주 전체가
+    (존재하지 않는 ID)를 참조하고 있어" 처럼 무엇이 참조하는지가 사라졌다. 관리자가 읽을 수
+    있는 말로 바꿔치기하는 것이 삭제보다 안전하다.
+    """
+    text = "목차 페이지는 손대지 않았습니다. index.md 의 요약은 그대로 맞습니다."
+    result = sanitize_admin_reply(text)
+    assert "index.md" not in result
+    assert "목차" in result
+    # 문장이 깨지지 않았다 — 주어가 남아 있다
+    assert "요약은 그대로 맞습니다" in result
+
+
+def test_keeps_a_good_korean_reply_that_mentions_the_table_of_contents():
+    """「목차 페이지」라고 제대로 부른 답변은 손대지 않는다 (실측 4회차 답변)."""
+    text = (
+        "「Slack 사용 규칙과 채널 명명 규칙」 페이지 맨 위에, 채널 이름은 팀·프로젝트·고객 등 "
+        "용도별 접두사에 이름을 붙여 정한다는 요약 한 줄을 추가했습니다. 나머지 내용과 각주는 "
+        "그대로 두었고, 목차 페이지의 소개 문구도 이 페이지가 다루는 내용과 여전히 일치해 "
+        "따로 손대지 않았습니다."
+    )
+    assert sanitize_admin_reply(text) == text

@@ -14,9 +14,20 @@ from __future__ import annotations
 import re
 
 # 잡소리 문단 판별 키워드. 대소문자 구분 없이, 첫 문단에 하나라도 있으면 그 문단을 버린다.
+#
+# **영어 표현이 함께 있어야 한다.** 지시문이 한국어로 쓰여 있어도 모델이 어려운 상황(할 일이
+# 없거나 요청을 거절해야 할 때)에서 영어로 빠지는 것을 하네스 실측으로 확인했다
+# (2026-08-04, 6회 중 2회). 한국어 키워드만 있으면 "Everything checks out fine" 같은
+# 문단이 판별을 그대로 빠져나간다 — 지시문이 금지한 「점검이 끝났다는 말로 시작」 그 자체인데도.
 _JARGON_KEYWORDS = (
+    # 도구·내부 어휘 (언어 무관)
     "error", "warn", "lint",
+    # 한국어 점검 표현
     "오류", "에러", "검증", "통과", "확인 완료",
+    # 영어 점검 표현. 관리자에게 보내는 답변이 영어인 것 자체가 이미 잘못이지만, 그때도
+    # 최소한 점검 서술은 걷어낸다.
+    "checks out", "no changes", "no net changes", "nothing more needed",
+    "no issues", "all good", "verified", "validation", "successfully completed",
 )
 _JARGON_RE = re.compile("|".join(re.escape(k) for k in _JARGON_KEYWORDS), re.IGNORECASE)
 
@@ -29,12 +40,19 @@ _INTERNAL_ADDRESS_RE = re.compile(
     r"|[`(]?\bdocument-\d+\b[`)]?",
 )
 
+# 목차 파일만은 지우지 않고 바꿔치기한다. 지우면 문장의 주어가 사라진다 — 실측에서
+# `document-32` 를 지웠더니 "기존 각주 전체가 (존재하지 않는 ID)를 참조하고 있어" 처럼
+# 무엇이 참조하는지가 사라졌다. 목차는 관리자가 화면에서 실제로 보는 것이라 부를 이름이 있다.
+_INDEX_FILE_RE = re.compile(r"[`(]?\bindex\.md\b[`)]?")
+_INDEX_REPLACEMENT = "목차"
+
 
 def sanitize_admin_reply(text: str) -> str:
     """관리자 채팅에 실어 보내기 직전의 에이전트 답변을 정리한다.
 
     1. 첫 문단이 잡소리 키워드를 포함하면 그 문단째 버린다(나머지는 그대로 둔다).
-    2. 남은 텍스트에서 내부 파일 주소(`pages/*.md`·`document-N` 등) 토큰을 지운다.
+    2. `index.md` 는 「목차」로 바꾼다 — 지우면 문장이 깨지고, 관리자는 목차를 화면에서 본다.
+    3. 남은 텍스트에서 내부 파일 주소(`pages/*.md`·`document-N` 등) 토큰을 지운다.
 
     빈 텍스트나 잡소리 문단이 전부인 경우는 원문을 그대로 돌려준다 — 지울수록 안전한 게
     아니라, 관리자에게 아무 답도 못 보여주는 게 더 나쁘다.
@@ -50,7 +68,8 @@ def sanitize_admin_reply(text: str) -> str:
         if _JARGON_RE.search(first_paragraph) and rest.strip():
             stripped = rest
 
-    cleaned = _INTERNAL_ADDRESS_RE.sub("", stripped)
+    cleaned = _INDEX_FILE_RE.sub(_INDEX_REPLACEMENT, stripped)
+    cleaned = _INTERNAL_ADDRESS_RE.sub("", cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
     return cleaned or text
