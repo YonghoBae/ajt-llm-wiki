@@ -150,6 +150,38 @@ def test_still_scrubs_internal_addresses_inside_a_table_row():
     assert "교육 및 도서 지원" in result
 
 
+def test_never_drops_a_labelled_supplement_line():
+    """작업 요약의 보충 항목은 라벨이 정해져 있고, 그 줄은 지우지 않는다.
+
+    「반영하지 않은 내용」은 관리자가 누락을 판단하는 근거다. 그 줄에 위키 주제로서 「검증」이
+    들어갔다고 줄째 지우면, 정직하게 밝힌 미반영 항목이 조용히 사라진다 — 안전망이 오히려
+    숨기는 쪽으로 작동한다.
+    """
+    text = (
+        "**1장**을 다뤘습니다 (새로 1장).\n\n"
+        "| 페이지 | 처리 |\n| --- | --- |\n| 배포 절차 | 새로 만듦 |\n\n"
+        "- 태그: 배포, 검증, 품질\n"
+        "- 시각 자료: 없습니다\n"
+        "- 상호 링크: 없습니다\n"
+        "- 반영하지 않은 내용: 근거가 약한 사전 검증 항목은 뺐습니다\n"
+    )
+    result = sanitize_admin_reply(text)
+    assert "태그: 배포, 검증, 품질" in result
+    assert "반영하지 않은 내용: 근거가 약한 사전 검증 항목은 뺐습니다" in result
+
+
+def test_still_drops_a_jargon_bullet_that_is_not_a_supplement_line():
+    """라벨 없는 점검 서술 불릿은 그대로 지운다 (실측 8/3 답변의 그 줄)."""
+    text = (
+        "부업 신청 절차 요약을 맨 위에 넣었습니다.\n\n"
+        "- lint 검사 통과 (error 없음)\n"
+        "- 태그: 부업, 승인\n"
+    )
+    result = sanitize_admin_reply(text)
+    assert "lint" not in result and "error" not in result
+    assert "태그: 부업, 승인" in result
+
+
 def test_keeps_the_reply_when_removing_check_sentences_would_empty_it():
     """전부 점검 서술이면 지우지 않는다 — 빈 답변보다 낫다는 기존 판단을 유지한다."""
     text = "lint 검사를 통과했습니다. 오류는 없습니다."

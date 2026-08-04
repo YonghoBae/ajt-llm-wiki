@@ -61,6 +61,13 @@ _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 # 뺀다 — 칸 안의 낱말은 위키 주제이지 점검 서술이 아니다.
 _TABLE_ROW_RE = re.compile(r"^\s*\|")
 
+# 작업 요약의 보충 항목. 라벨이 지시문에 고정돼 있어(`ingest_instruction`) 점검 서술 불릿과
+# 구별된다. 특히 「반영하지 않은 내용」은 관리자가 누락을 판단하는 근거라, 위키 주제로서
+# 「검증」이 들어갔다고 줄째 지우면 정직하게 밝힌 항목이 조용히 사라진다 — 안전망이 오히려
+# 숨기는 쪽으로 작동한다. 라벨 없는 점검 불릿(`- lint 검사 통과`)은 계속 지운다.
+_SUPPLEMENT_LINE_RE = re.compile(
+    r"^\s*[-*]\s*(?:태그|시각 자료|상호 링크|반영하지 않은 내용)\s*:")
+
 
 def sanitize_admin_reply(text: str) -> str:
     """관리자 채팅에 실어 보내기 직전의 에이전트 답변을 정리한다.
@@ -111,10 +118,11 @@ def _drop_check_result_prose(text: str) -> str:
         if not line.strip():
             kept_lines.append(line)
             continue
-        if _TABLE_ROW_RE.match(line):
-            # 표 행은 사실 내용이다. 작업 요약이 표 형식이라 「주요 내용」 칸에 위키 주제로서
-            # 「검증」·「통과」가 들어올 수 있고, 그것을 점검 서술로 오인해 행을 지우면 관리자가
-            # 무슨 페이지가 바뀌었는지 아예 못 본다. 내부 경로는 뒤에서 따로 걷어낸다.
+        if _TABLE_ROW_RE.match(line) or _SUPPLEMENT_LINE_RE.match(line):
+            # 표 행과 보충 항목은 사실 내용이다. 작업 요약이 표 형식이라 「주요 내용」 칸이나
+            # 「태그」에 위키 주제로서 「검증」·「통과」가 들어올 수 있고, 그것을 점검 서술로
+            # 오인해 줄을 지우면 관리자가 무슨 페이지가 바뀌었는지·무엇이 빠졌는지 못 본다.
+            # 내부 경로는 뒤에서 따로 걷어낸다.
             kept_lines.append(line)
             continue
         sentences = _SENTENCE_SPLIT_RE.split(line)
