@@ -46,6 +46,17 @@ _INTERNAL_ADDRESS_RE = re.compile(
 _INDEX_FILE_RE = re.compile(r"[`(]?\bindex\.md\b[`)]?")
 _INDEX_REPLACEMENT = "목차"
 
+# 점검 서술이 든 괄호 묶음. 문단 중간에 이런 괄호로 내부 사정을 덧붙이는 사례가 실측으로
+# 확인됐다 — "(이는 이번 편집 전부터 있던 오류였으나, lint가 … error로 잡혔기 때문에 함께
+# 수정함)". 괄호 안만 지우고 문장 본체는 살린다: 무엇을 고쳤는지는 관리자가 알아야 한다.
+_JARGON_PARENTHETICAL_RE = re.compile(r"\s*[(（][^()（）]*(?:%s)[^()（）]*[)）]"
+                                      % "|".join(re.escape(k) for k in _JARGON_KEYWORDS),
+                                      re.IGNORECASE)
+
+# 문장 경계. 한국어는 `다.`·`요.`·`습니다.` 로 끝나는 일이 많아 마침표 뒤 공백을 쓴다.
+# 완벽한 분해가 목표가 아니다 — 점검 서술 한 문장을 떼어내는 데 필요한 만큼만 자른다.
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
 
 def sanitize_admin_reply(text: str) -> str:
     """관리자 채팅에 실어 보내기 직전의 에이전트 답변을 정리한다.
@@ -68,8 +79,39 @@ def sanitize_admin_reply(text: str) -> str:
         if _JARGON_RE.search(first_paragraph) and rest.strip():
             stripped = rest
 
+    stripped = _drop_check_result_prose(stripped)
     cleaned = _INDEX_FILE_RE.sub(_INDEX_REPLACEMENT, stripped)
     cleaned = _INTERNAL_ADDRESS_RE.sub("", cleaned)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
     return cleaned or text
+
+
+def _drop_check_result_prose(text: str) -> str:
+    """점검 결과를 말하는 괄호와 문장을 위치와 무관하게 걷어낸다.
+
+    첫 문단만 보던 제약을 푼 것이다. 「오류가 없다」는 정보는 관리자에게 가치가 0이므로
+    지워도 잃는 것이 없다 — 과잉 삭제 우려는 실제 정보가 담긴 문장에만 해당한다.
+
+    전부 지워질 상황이면 손대지 않는다. 빈 답변보다는 잡소리라도 남는 편이 낫다는 기존
+    판단을 그대로 지킨다.
+
+    **문장 단위라 한계가 있다.** 점검 서술과 실제 정보가 한 문장에 섞이면 그 문장째 사라진다.
+    지시문이 점검 이야기를 아예 금지하므로 그런 문장은 드물고, 그때도 남은 문장들이 무엇을
+    고쳤는지 전한다.
+    """
+    without_parentheticals = _JARGON_PARENTHETICAL_RE.sub("", text)
+
+    kept_lines: list[str] = []
+    for line in without_parentheticals.splitlines():
+        if not line.strip():
+            kept_lines.append(line)
+            continue
+        sentences = _SENTENCE_SPLIT_RE.split(line)
+        survivors = [s for s in sentences if not _JARGON_RE.search(s)]
+        if survivors:
+            kept_lines.append(" ".join(survivors))
+        # 한 줄이 전부 점검 서술이면 그 줄을 버린다 (아래에서 전체가 비면 되돌린다).
+
+    result = "\n".join(kept_lines).strip()
+    return result if result else text

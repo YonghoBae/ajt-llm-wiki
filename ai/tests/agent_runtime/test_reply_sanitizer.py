@@ -89,6 +89,42 @@ def test_replaces_index_md_with_a_word_the_admin_knows():
     assert "요약은 그대로 맞습니다" in result
 
 
+def test_strips_a_jargon_parenthetical_in_the_middle_of_a_sentence():
+    """문단 중간에 섞인 점검 서술도 걷어낸다 (실측 8/3 답변).
+
+    「오류가 없다」는 정보는 관리자에게 가치가 0이므로 지워도 잃는 것이 없다. 첫 문단만
+    보던 제약 때문에 이런 괄호가 그대로 남았다. 괄호 안만 지우고 문장 본체는 살린다 —
+    무엇을 고쳤는지는 관리자가 알아야 한다.
+    """
+    text = (
+        "각주 문서명을 일괄 수정했습니다. 기존 각주가 잘못된 문서를 참조하고 있어 올바른 "
+        "문서명으로 교체했습니다. (이는 이번 편집 전부터 있던 오류였으나, lint가 이번 작업 "
+        "대상 페이지를 검사하면서 error로 잡혔기 때문에 함께 수정함)"
+    )
+    result = sanitize_admin_reply(text)
+    assert "lint" not in result
+    assert "error" not in result
+    assert "올바른 문서명으로 교체했습니다" in result
+
+
+def test_strips_a_standalone_check_result_sentence_anywhere():
+    """점검 결과만 말하는 문장은 위치와 무관하게 지운다."""
+    text = (
+        "출장비 정산 안내 페이지에 개정 문구를 넣었습니다. lint 검사 통과 (error 없음). "
+        "나머지 내용은 그대로 두었습니다."
+    )
+    result = sanitize_admin_reply(text)
+    assert "lint" not in result and "error" not in result
+    assert "개정 문구를 넣었습니다" in result
+    assert "나머지 내용은 그대로 두었습니다" in result
+
+
+def test_keeps_the_reply_when_removing_check_sentences_would_empty_it():
+    """전부 점검 서술이면 지우지 않는다 — 빈 답변보다 낫다는 기존 판단을 유지한다."""
+    text = "lint 검사를 통과했습니다. 오류는 없습니다."
+    assert sanitize_admin_reply(text) == text
+
+
 def test_keeps_a_good_korean_reply_that_mentions_the_table_of_contents():
     """「목차 페이지」라고 제대로 부른 답변은 손대지 않는다 (실측 4회차 답변)."""
     text = (
