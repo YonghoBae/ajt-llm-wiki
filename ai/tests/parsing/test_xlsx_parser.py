@@ -92,6 +92,25 @@ def test_extra_sheets_are_reported_as_warnings_not_parsed(tmp_path: Path):
     assert result.warnings == ("시트 '안내'는 무시했습니다 — 첫 시트만 지원합니다.",)
 
 
+def test_a_row_of_empty_string_cells_is_dropped_like_csv(tmp_path: Path):
+    """CSV 의 `,,` 와 동등한 입력 — 셀이 빈 문자열(None 이 아님)인 행도 제외돼야
+    한다 (파서 간 동작 통일)."""
+    def build(wb):
+        ws = wb.active
+        ws.title = "일정"
+        ws.append(["제목", "시작"])
+        ws.append(["", ""])
+        ws.append(["워크샵", "2026-08-05"])
+    path = _save(tmp_path, build)
+
+    result = parse_xlsx(path)
+
+    assert result.error is None
+    assert result.text == (
+        "| 제목 | 시작 |\n| --- | --- |\n| 워크샵 | 2026-08-05 |"
+    )
+
+
 def test_an_empty_first_sheet_is_not_tabular(tmp_path: Path):
     def build(wb):
         wb.active.title = "일정"

@@ -18,7 +18,7 @@ def parse_csv(path: Path) -> ParseResult:
             error=ParseError("encoding_undetected", "인코딩을 판별할 수 없는 CSV입니다.")
         )
 
-    rows = [row for row in csv.reader(io.StringIO(text)) if row]
+    rows = list(csv.reader(io.StringIO(text)))
 
     try:
         markdown = rows_to_markdown(rows)

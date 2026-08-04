@@ -60,6 +60,33 @@ def test_an_empty_csv_is_not_tabular(tmp_path: Path):
     assert result.error.code == "not_tabular"
 
 
+def test_an_all_comma_blank_row_is_dropped_like_xlsx(tmp_path: Path):
+    """`,,` 은 `csv.reader`가 `['', '', '']`(참으로 평가됨)를 내놓지만, 모든 셀이
+    비어 있으므로 XLSX 와 동일하게 표에서 제외돼야 한다 (파서 간 동작 통일)."""
+    text = "제목,시작,종료\n,,\n워크샵,2026-08-05,2026-08-05\n"
+    path = tmp_path / "schedule.csv"
+    path.write_text(text, encoding="utf-8")
+
+    result = parse_csv(path)
+
+    assert result.error is None
+    assert result.text == (
+        "| 제목 | 시작 | 종료 |\n"
+        "| --- | --- | --- |\n"
+        "| 워크샵 | 2026-08-05 | 2026-08-05 |"
+    )
+
+
+def test_a_csv_of_only_blank_rows_is_not_tabular(tmp_path: Path):
+    path = tmp_path / "blank.csv"
+    path.write_text(",,\n,,\n", encoding="utf-8")
+
+    result = parse_csv(path)
+
+    assert result.error is not None
+    assert result.error.code == "not_tabular"
+
+
 def test_an_undetectable_encoding_is_reported(tmp_path: Path):
     path = tmp_path / "bad.csv"
     path.write_bytes(b"\x80\x81\x82\x83")

@@ -51,8 +51,7 @@ def _sheet_rows(sheet) -> list[list[str]]:
     rows = []
     for row in sheet.iter_rows():
         cells = [_cell_text(cell, merged_lookup) for cell in row]
-        if any(cell for cell in cells):
-            rows.append(cells)
+        rows.append(cells)
     return rows
 
 

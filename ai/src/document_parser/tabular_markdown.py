@@ -6,6 +6,7 @@
 
 
 def rows_to_markdown(rows: list[list[str]]) -> str:
+    rows = [row for row in rows if any(cell.strip() for cell in row)]
     if not rows:
         raise ValueError("표로 인식할 내용이 없습니다")
 
@@ -23,5 +24,7 @@ def rows_to_markdown(rows: list[list[str]]) -> str:
 
 
 def _escape_cell(value: str) -> str:
-    """줄바꿈은 공백으로 바꾼다 — Markdown 표 문법이 셀 안 줄바꿈을 못 담는다."""
-    return " ".join(value.splitlines())
+    """줄바꿈은 공백으로, `|`는 `\\|`로 바꾼다 — 둘 다 Markdown 표 문법이 셀 안에
+    그대로 담지 못하는 문자다. `|`를 그대로 두면 셀 하나가 여러 열로 갈린다."""
+    value = " ".join(value.splitlines())
+    return value.replace("|", "\\|")
