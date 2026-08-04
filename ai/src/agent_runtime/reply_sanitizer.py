@@ -46,6 +46,12 @@ _INTERNAL_ADDRESS_RE = re.compile(
 _INDEX_FILE_RE = re.compile(r"[`(]?\bindex\.md\b[`)]?")
 _INDEX_REPLACEMENT = "목차"
 
+# 내부 문서만 가리키는 괄호 묶음. `(document-36 반영)` 처럼 괄호 안이 사실상 내부 식별자
+# 하나뿐이면 괄호째 지운다 — 토큰만 지우면 `( 반영)` 이 남는다. 실측: 위키 상세 화면의
+# 제목 아래 요약에 "… 사전 승인 절차 (document-32 반영)" 이 그대로 떠 있었다.
+_INTERNAL_ONLY_PARENTHETICAL_RE = re.compile(
+    r"\s*[(（][^()（）]*\bdocument-\d+\b[^()（）]*[)）]")
+
 # 점검 서술이 든 괄호 묶음. 문단 중간에 이런 괄호로 내부 사정을 덧붙이는 사례가 실측으로
 # 확인됐다 — "(이는 이번 편집 전부터 있던 오류였으나, lint가 … error로 잡혔기 때문에 함께
 # 수정함)". 괄호 안만 지우고 문장 본체는 살린다: 무엇을 고쳤는지는 관리자가 알아야 한다.
@@ -91,11 +97,29 @@ def sanitize_admin_reply(text: str) -> str:
             stripped = rest
 
     stripped = _drop_check_result_prose(stripped)
-    cleaned = _INDEX_FILE_RE.sub(_INDEX_REPLACEMENT, stripped)
-    cleaned = _INTERNAL_ADDRESS_RE.sub("", cleaned)
-    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = scrub_internal_tokens(stripped)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
     return cleaned or text
+
+
+def scrub_internal_tokens(text: str) -> str:
+    """내부 파일 이름·식별자만 걷어낸다. 점검 서술은 건드리지 않는다.
+
+    목차 요약(`IndexEntry.summary` → `wiki.summary`)에 쓰려고 뺀 것이다. 그 값은 에이전트
+    답변이 아니라 목차 마크다운에서 파싱해 온 것이라(`api/changes.py::parse_index_entries`)
+    `sanitize_admin_reply` 경로를 지나지 않았고, 그래서 `document-32` 같은 토큰이 위키 상세
+    화면의 제목 아래까지 그대로 갔다.
+
+    **요약에는 문장 단위 제거를 걸지 않는다.** 요약은 위키 내용이라 「검증 절차 정리」 같은
+    정당한 요약이 점검 서술로 오인될 수 있다 — 그 판단은 답변에만 적용한다.
+    """
+    if not text:
+        return text
+    cleaned = _INTERNAL_ONLY_PARENTHETICAL_RE.sub("", text)
+    cleaned = _INDEX_FILE_RE.sub(_INDEX_REPLACEMENT, cleaned)
+    cleaned = _INTERNAL_ADDRESS_RE.sub("", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    return cleaned.strip()
 
 
 def _drop_check_result_prose(text: str) -> str:

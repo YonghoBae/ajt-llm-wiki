@@ -1,4 +1,4 @@
-from agent_runtime.reply_sanitizer import sanitize_admin_reply
+from agent_runtime.reply_sanitizer import sanitize_admin_reply, scrub_internal_tokens
 
 
 def test_strips_leading_jargon_paragraph():
@@ -197,3 +197,44 @@ def test_keeps_a_good_korean_reply_that_mentions_the_table_of_contents():
         "따로 손대지 않았습니다."
     )
     assert sanitize_admin_reply(text) == text
+
+
+# ----- 목차 요약용 토큰 청소 (S15P11B106-251) --------------------------------
+#
+# 위키 상세 화면의 제목 아래 요약은 `wiki.summary` 이고, 그 값은 에이전트 답변이 아니라
+# **목차(`index.md`)에서 파싱해 온 것**이다 (`changes.py::parse_index_entries`). 그래서
+# `sanitize_admin_reply` 경로를 지나지 않아 내부 토큰이 그대로 화면까지 갔다. 실측:
+#   "… 사전 승인 절차 (document-32 반영)"  ← 위키 8의 요약, MySQL 에 저장된 값
+#
+# 요약에는 답변용 문장 제거를 걸지 않는다. 요약은 위키 내용이라 「검증 절차 정리」 같은
+# 정당한 요약이 점검 서술로 오인될 수 있다 — 토큰만 걷어낸다.
+
+
+def test_scrub_removes_a_parenthetical_that_only_names_an_internal_document():
+    """`(document-36 반영)` 은 괄호째 지운다.
+
+    토큰만 지우면 `( 반영)` 이 남는다. 어떤 원본문서에서 왔는지는 근거 문서 목록이 이미
+    보여주므로 요약에서는 통째로 빼는 것이 맞다.
+    """
+    text = "레벨·스텝·벤치마크 구조, 연 2~3회 급여 리뷰 프로세스 (document-36 반영)"
+    result = scrub_internal_tokens(text)
+    assert result == "레벨·스텝·벤치마크 구조, 연 2~3회 급여 리뷰 프로세스"
+
+
+def test_scrub_replaces_the_index_file_name():
+    assert scrub_internal_tokens("index.md 기준으로 정리") == "목차 기준으로 정리"
+
+
+def test_scrub_removes_page_addresses():
+    assert "pages/" not in scrub_internal_tokens("연차 규정(`pages/abc123.md`) 정리")
+
+
+def test_scrub_keeps_a_summary_that_looks_like_check_prose():
+    """요약에는 문장 제거를 걸지 않는다 — 위키 주제로서의 「검증」·「통과」를 지키기 위해서다."""
+    text = "배포 전 통과 조건, 사전 검증 단계 정리"
+    assert scrub_internal_tokens(text) == text
+
+
+def test_scrub_leaves_a_clean_summary_untouched():
+    text = "출장 기간(기본 3일), 일비(1일 8만원), 보고서 제출 의무(5일 이내)"
+    assert scrub_internal_tokens(text) == text
