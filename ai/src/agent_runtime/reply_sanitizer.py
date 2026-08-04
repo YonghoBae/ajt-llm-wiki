@@ -57,6 +57,10 @@ _JARGON_PARENTHETICAL_RE = re.compile(r"\s*[(（][^()（）]*(?:%s)[^()（）]*[
 # 완벽한 분해가 목표가 아니다 — 점검 서술 한 문장을 떼어내는 데 필요한 만큼만 자른다.
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 
+# 마크다운 표의 행. 작업 요약이 표 형식이므로(S15P11B106-251) 이 줄들은 문장 단위 제거에서
+# 뺀다 — 칸 안의 낱말은 위키 주제이지 점검 서술이 아니다.
+_TABLE_ROW_RE = re.compile(r"^\s*\|")
+
 
 def sanitize_admin_reply(text: str) -> str:
     """관리자 채팅에 실어 보내기 직전의 에이전트 답변을 정리한다.
@@ -105,6 +109,12 @@ def _drop_check_result_prose(text: str) -> str:
     kept_lines: list[str] = []
     for line in without_parentheticals.splitlines():
         if not line.strip():
+            kept_lines.append(line)
+            continue
+        if _TABLE_ROW_RE.match(line):
+            # 표 행은 사실 내용이다. 작업 요약이 표 형식이라 「주요 내용」 칸에 위키 주제로서
+            # 「검증」·「통과」가 들어올 수 있고, 그것을 점검 서술로 오인해 행을 지우면 관리자가
+            # 무슨 페이지가 바뀌었는지 아예 못 본다. 내부 경로는 뒤에서 따로 걷어낸다.
             kept_lines.append(line)
             continue
         sentences = _SENTENCE_SPLIT_RE.split(line)

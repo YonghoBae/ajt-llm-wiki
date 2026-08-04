@@ -119,6 +119,37 @@ def test_strips_a_standalone_check_result_sentence_anywhere():
     assert "나머지 내용은 그대로 두었습니다" in result
 
 
+def test_never_drops_a_table_row_even_when_it_contains_a_jargon_word():
+    """표 행은 사실 내용이라 문장 단위 제거 대상이 아니다.
+
+    작업 요약이 표 형식이므로(S15P11B106-251) 「주요 내용」 칸에 위키 주제로서 「검증」·
+    「통과」가 들어갈 수 있다. 그것을 점검 서술로 오인해 행을 지우면 관리자가 무슨 페이지가
+    바뀌었는지 아예 못 본다 — 누출을 막으려다 정보를 없애는 쪽이 더 나쁘다.
+    """
+    text = (
+        "**2장** 을 다뤘습니다 (새로 1장, 수정 1장).\n\n"
+        "| 페이지 | 처리 | 주요 내용 | 근거 |\n"
+        "| --- | --- | --- | --- |\n"
+        "| 코드 리뷰 절차 | 새로 만듦 | 리뷰 검증 단계와 승인 기준 | 9곳 |\n"
+        "| 배포 절차 | 고침 | 배포 전 통과 조건 정리 | 5곳 |"
+    )
+    result = sanitize_admin_reply(text)
+    assert "코드 리뷰 절차" in result
+    assert "배포 절차" in result
+    assert "리뷰 검증 단계와 승인 기준" in result
+
+
+def test_still_scrubs_internal_addresses_inside_a_table_row():
+    """행을 지우지는 않지만 내부 경로·파일명은 표 안에서도 걷어낸다."""
+    text = (
+        "| 페이지 | 처리 |\n| --- | --- |\n"
+        "| 교육 및 도서 지원 (`pages/454c405163f2.md`) | 새로 만듦 |"
+    )
+    result = sanitize_admin_reply(text)
+    assert "pages/" not in result
+    assert "교육 및 도서 지원" in result
+
+
 def test_keeps_the_reply_when_removing_check_sentences_would_empty_it():
     """전부 점검 서술이면 지우지 않는다 — 빈 답변보다 낫다는 기존 판단을 유지한다."""
     text = "lint 검사를 통과했습니다. 오류는 없습니다."
