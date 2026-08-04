@@ -128,8 +128,10 @@ def parse_index_entries(index_markdown: str, refs: TempRefs) -> list[IndexEntry]
         # (프론트 `WikiDetail.jsx`). 에이전트 답변이 아니라 목차 마크다운에서 파싱해 온
         # 값이라 `sanitize_admin_reply` 를 지나지 않는다 — 그래서 `document-32` 같은 내부
         # 토큰이 화면까지 그대로 갔다(실측: 위키 8·10·11·12 의 요약). 여기서 걷어낸다.
+        # 제목은 손대지 않는다. 에이전트가 지은 사람 읽는 이름이라 내부 토큰이 들어갈 일이
+        # 없고, 괜히 걸면 정당한 제목을 깎을 위험만 남는다.
         entries.append(IndexEntry(wikiRef=ref, order=len(entries) + 1,
-                                  title=scrub_internal_tokens(title.strip()),
+                                  title=title.strip(),
                                   summary=scrub_internal_tokens(
                                       (summary or "").strip()) or None))
     return entries
