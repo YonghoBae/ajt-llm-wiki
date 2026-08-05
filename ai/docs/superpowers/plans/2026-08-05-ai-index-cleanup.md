@@ -244,8 +244,8 @@ git add ai/src/wiki_mcp/vaultfs/federated.py ai/src/wiki_mcp/vaultfs/spring.py \
 git commit -m "$(cat <<'EOF'
 refactor(wiki-api): 목차를 하이드레이션하지 않고 요약을 페이지에서 조립한다
 
-Spring 이 목차를 DB 로 그리게 됐으므로(S15P11B106-280) 에이전트가 목차를 손댈 것이 없다.
-올리면 그것을 고치려 들다 dangling-link 로 잡이 죽는다 — 그것이 그 버그의 경로였다.
+백엔드가 목차를 DB 로 그리게 됐으므로 에이전트가 목차를 손댈 것이 없다. 올리면 그것을
+고치려 들다 dangling-link 로 잡이 죽는다 — 그것이 그 버그의 경로였다.
 
 indexEntries 는 계약이 요구하는 동안 계속 보내되 역할이 바뀐다: 목차 제안이 아니라
 요약 제안 채널이다. 목차 마크다운을 파싱하지 않고 손댄 페이지의 frontmatter description
