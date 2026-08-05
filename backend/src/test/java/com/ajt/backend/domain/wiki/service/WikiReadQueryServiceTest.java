@@ -273,6 +273,50 @@ class WikiReadQueryServiceTest {
                 .isEqualTo(ErrorCode.WIKI_NOT_FOUND);
     }
 
+    @Test
+    @DisplayName("Wiki 상세는 나를 가리키는 Wiki 도 관련 위키로 함께 보여준다")
+    void getWikiIncludesWikisThatPointAtThisOne() {
+        // 저장이 반쪽이던 기간에 쌓인 데이터: A 만 B 를 가리킨다.
+        // 관계는 무방향이므로(FR-WIKI-010) B 상세를 열어도 A 가 보여야 한다.
+        Department dev = departmentRepository.save(new Department("개발부"));
+        Member employee = memberRepository.save(employee(dev, "emp@ajt.com", "홍길동", "AJT-2026-0001"));
+        wikiScopeRepository.save(WikiScope.all());
+        WikiCategory category = wikiCategoryRepository.save(WikiCategory.create("ALL", "휴가 및 근태", null));
+        Wiki a = saveWiki("ALL", category.id(), "휴가 규정");
+        Wiki b = saveWiki("ALL", category.id(), "근태 관리");
+        a.addWikiRef(b.id());
+        wikiRepository.save(a);
+        authenticate(employee);
+
+        WikiDetailResponse response = wikiQueryService.getWiki(b.id());
+
+        assertThat(response.relatedWikis())
+                .extracting(WikiDetailResponse.RelatedWiki::wikiId)
+                .containsExactly(String.valueOf(a.id()));
+    }
+
+    @Test
+    @DisplayName("Wiki 상세는 양쪽에 저장된 관계를 두 번 보여주지 않는다")
+    void getWikiDoesNotDuplicateSymmetricRelations() {
+        Department dev = departmentRepository.save(new Department("개발부"));
+        Member employee = memberRepository.save(employee(dev, "emp@ajt.com", "홍길동", "AJT-2026-0001"));
+        wikiScopeRepository.save(WikiScope.all());
+        WikiCategory category = wikiCategoryRepository.save(WikiCategory.create("ALL", "휴가 및 근태", null));
+        Wiki a = saveWiki("ALL", category.id(), "휴가 규정");
+        Wiki b = saveWiki("ALL", category.id(), "근태 관리");
+        a.addWikiRef(b.id());
+        b.addWikiRef(a.id());
+        wikiRepository.save(a);
+        wikiRepository.save(b);
+        authenticate(employee);
+
+        WikiDetailResponse response = wikiQueryService.getWiki(b.id());
+
+        assertThat(response.relatedWikis())
+                .extracting(WikiDetailResponse.RelatedWiki::wikiId)
+                .containsExactly(String.valueOf(a.id()));
+    }
+
     private Wiki saveWiki(String scopeKey, long categoryId, String title) {
         Wiki wiki = wikiRepository.save(Wiki.create(scopeKey, categoryId, title));
         wiki.assignStoragePath();

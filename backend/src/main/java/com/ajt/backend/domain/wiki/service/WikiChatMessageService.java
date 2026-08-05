@@ -235,6 +235,9 @@ public class WikiChatMessageService {
                 .toList();
     }
 
+    // TODO(팀 협업): 아래 Wiki 상세 조립 로직은 WikiQueryService.toDetail과 사실상 동일하다
+    //  (공용 컴포넌트 추출 여부는 WikiQueryService 쪽 TODO 를 따른다).
+    //  무방향 판정이 두 곳에 있다 — 위 TODO 의 추출 대상.
     private WikiDetailResponse toDetail(Wiki wiki) {
         return new WikiDetailResponse(
                 String.valueOf(wiki.id()),
@@ -243,7 +246,7 @@ public class WikiChatMessageService {
                 category(wiki.wikiCategoryId()),
                 wiki.scopeKey(),
                 evidenceDocumentSummaries(wiki.documentRefs()),
-                relatedWikis(wiki.scopeKey(), wiki.wikiRefs()),
+                relatedWikis(wiki.scopeKey(), wiki.id(), wiki.wikiRefs()),
                 wiki.updatedAt()
         );
     }
@@ -274,16 +277,28 @@ public class WikiChatMessageService {
                 .toList();
     }
 
-    private List<WikiDetailResponse.RelatedWiki> relatedWikis(String scopeKey, List<Long> wikiRefs) {
-        if (wikiRefs.isEmpty()) {
-            return List.of();
+    /**
+     * 관련 Wiki 는 무방향입니다 (FR-WIKI-010). 내 목록에 있는 것과 <b>나를 가리키는 것</b>을
+     * 합쳐 돌려줍니다.
+     *
+     * <p>저장이 양쪽 JSON 을 함께 바꾸므로(DR-003) 원칙적으로는 내 목록만 읽어도 충분합니다.
+     * 역방향까지 읽는 이유는 두 가지입니다 — 반영 경로가 source 에만 쓰던 기간에 쌓인 반쪽
+     * 관계가 보정 전에도 화면에 맞게 보여야 하고, 이후 어떤 경로로 반쪽이 생겨도 화면은
+     * 옳아야 합니다. {@code InternalWikiQueryService#relations} 가 이미 같은 방식입니다.
+     */
+    private List<WikiDetailResponse.RelatedWiki> relatedWikis(
+            String scopeKey, long wikiId, List<Long> wikiRefs) {
+        Map<Long, Wiki> relatedById = new LinkedHashMap<>();
+        if (!wikiRefs.isEmpty()) {
+            wikiRepository.findAllByScopeKeyAndIdIn(scopeKey, wikiRefs)
+                    .forEach(related -> relatedById.put(related.id(), related));
         }
-        Map<Long, Wiki> wikisById = new LinkedHashMap<>();
-        wikiRepository.findAllByScopeKeyAndIdIn(scopeKey, wikiRefs)
-                .forEach(related -> wikisById.put(related.id(), related));
-        return wikiRefs.stream()
-                .map(wikisById::get)
-                .filter(related -> related != null)
+        for (Wiki candidate : wikiRepository.findAllByScopeKey(scopeKey)) {
+            if (candidate.id() != wikiId && candidate.wikiRefs().contains(wikiId)) {
+                relatedById.putIfAbsent(candidate.id(), candidate);
+            }
+        }
+        return relatedById.values().stream()
                 .map(related -> new WikiDetailResponse.RelatedWiki(
                         String.valueOf(related.id()),
                         related.title()
