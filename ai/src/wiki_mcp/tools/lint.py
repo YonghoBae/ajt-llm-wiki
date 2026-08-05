@@ -314,10 +314,11 @@ class LintHandler:
                                   issues: list[LintIssue]) -> list[LintIssue]:
         """편집 세션에서 목차의 frontmatter 계열은 `warn` 으로 내린다.
 
-        Spring 이 하이드레이션으로 주는 목차 본문에는 frontmatter 가 없다 — 운영 중인 목차가
-        그렇게 저장돼 있어서다. 그래서 이 오류들은 에이전트가 무엇을 해도 이 세션 안에서
-        사라지지 않고, 반영 게이트도 이미 무시한다. `error` 로 두면 에이전트가 목차를 반복해
-        고치며 턴을 쓴다 (실측 2026-08-05: 두 번 고쳐도 안 없어졌다).
+        연동 경로의 Spring 하이드레이션은 이제 `index.md` 를 아예 넣지 않지만, 개발 도구
+        경로(`LocalVaultFS`/`bootstrap_scope`)는 여전히 frontmatter 없는 `index.md` 를
+        만든다. 그래서 이 오류들은 에이전트가 무엇을 해도 이 세션 안에서 사라지지 않고,
+        반영 게이트도 이미 무시한다. `error` 로 두면 에이전트가 목차를 반복해 고치며 턴을
+        쓴다 (실측 2026-08-05: 두 번 고쳐도 안 없어졌다).
 
         주소 한 곳에만 걸리는 판정이라 인용 쪽(`unresolved-citation-legacy`)처럼 코드를 새로
         나누지 않는다. 게이트는 `error` 만 막으므로 심각도를 내리는 것으로 충분하다.

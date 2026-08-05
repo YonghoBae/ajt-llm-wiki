@@ -69,6 +69,28 @@ async def test_a_page_without_a_description_is_not_sent_as_an_index_entry(
     assert response.indexEntries == []
 
 
+async def test_a_description_that_scrubs_to_empty_is_not_sent_as_an_index_entry(
+        vault, scope_row):
+    """`description` 이 내부 토큰만 담은 괄호 하나뿐이면 스크럽 후 빈 문자열이 된다.
+
+    `(document-32 반영)` 은 `reply_sanitizer._INTERNAL_ONLY_PARENTHETICAL_RE` 가 통째로
+    지우는 모양이다 — 그 정규식을 겨냥한 `test_scrub_removes_a_parenthetical_that_only_
+    names_an_internal_document`(`tests/agent_runtime/test_reply_sanitizer.py`)와 같은 계열
+    입력이라 실제로 빈 문자열이 되는 것을 그 테스트로 확인할 수 있다. 이걸 그대로 보내면
+    Spring 이 `changeSummary("")` 를 `changeSummary(null)` 과 같이 취급해 기존 요약을
+    지운다 — description 이 원래 없던 경우보다 늦게, 스크럽 이후에만 걸리는 버그다.
+    """
+    _, scope_id, fs = vault
+    address = await fs.allocate_page(scope_id)
+    await fs.write(scope_id, address,
+                   "---\ntitle: 연차 규정\ndescription: (document-32 반영)\n"
+                   "tags: [연차]\ncategory: 인사\n---\n\n# 연차 규정\n")
+
+    response = await build_response(fs, scope_id, summary="요약")
+
+    assert response.indexEntries == []
+
+
 async def test_create_becomes_a_wiki_change_with_a_temp_ref(vault, scope_row):
     _, scope_id, fs = vault
     address = await fs.allocate_page(scope_id)

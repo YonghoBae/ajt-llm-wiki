@@ -89,8 +89,16 @@ async def index_entries_from_pages(fs, scope_id: str, changes: list[dict],
                  or extract_frontmatter_field(meta, "title") or "").strip()
         if not title:
             continue
+        # 스크럽이 description 을 통째로 지울 수 있다 — `(document-32 반영)` 처럼 내부
+        # 토큰만 있는 문단은 `scrub_internal_tokens` 가 빈 문자열을 돌려준다. 빈 요약을
+        # 보내면 Spring `Wiki.changeSummary("")` 가 `null` 과 같이 취급돼 기존 요약을
+        # 지운다 — 원문(스크럽 전 텍스트)으로 되돌리면 지우려던 내부 토큰이 그대로 새어
+        # 나가므로 이 항목은 아예 건너뛴다.
+        summary = scrub_internal_tokens(description)
+        if not summary:
+            continue
         entries.append(IndexEntry(wikiRef=ref, order=len(entries) + 1, title=title,
-                                  summary=scrub_internal_tokens(description)))
+                                  summary=summary))
     return entries
 
 
