@@ -118,6 +118,10 @@ public class WikiChatMessageService {
 
         long adminInstructionDocumentId = adminInstructionDocumentService.create(
                 wiki.id(), currentMember.memberId(), instruction);
+        // create()는 REQUIRES_NEW라 바깥 영속성 컨텍스트의 wiki에는 커밋된 document_refs가
+        // 보이지 않는다. 응답 누락과 이후 dirty flush의 덮어쓰기를 모두 막도록 같은 ID를
+        // 바깥 관리 엔티티에도 멱등하게 합친다.
+        wiki.addDocumentRefs(List.of(adminInstructionDocumentId));
         List<WikiChatMessage> history = chatHistoryForScope(wiki.scopeKey());
         WikiEditResponse response = requestEdit(wiki, instruction, history, adminInstructionDocumentId);
         requireAdminInstructionEvidence(response, adminInstructionDocumentId);

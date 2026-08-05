@@ -122,7 +122,10 @@ class WikiChatMessageServiceTest {
         given(wikiRepository.findAllByScopeKey(SCOPE_KEY)).willReturn(List.of(wiki));
         given(wikiChatMessageRepository.findAllByWikiIdInOrderByCreatedAtAscIdAsc(List.of(101L)))
                 .willReturn(List.of(existingAgentMessage(wiki, "이전 응답입니다.")));
-        given(documentRepository.findAllById(List.of(15L))).willReturn(List.of(document(15L, "취업규칙.pdf")));
+        given(documentRepository.findAllById(List.of(15L, 817L))).willReturn(List.of(
+                document(15L, "취업규칙.pdf"),
+                document(817L, "관리자지시-20260805-1600-w101.md")
+        ));
         given(aiJobRepository.existsByScopeKeyAndStatusIn(anyString(), anyCollection())).willReturn(false);
         given(wikiCategoryRepository.findById(9L)).willReturn(Optional.of(category(9L, "휴가 및 근태")));
         given(wikiRepository.findAllByScopeKeyAndIdIn(SCOPE_KEY, List.of(108L))).willReturn(List.of(related));
@@ -146,11 +149,18 @@ class WikiChatMessageServiceTest {
         assertThat(response.updatedWiki().category().wikiCategoryId()).isEqualTo("9");
         assertThat(response.updatedWiki().category().name()).isEqualTo("휴가 및 근태");
         assertThat(response.updatedWiki().scopeKey()).isEqualTo(SCOPE_KEY);
-        assertThat(response.updatedWiki().evidenceDocuments()).singleElement().satisfies(document -> {
-            assertThat(document.documentId()).isEqualTo("15");
-            assertThat(document.originalFileName()).isEqualTo("취업규칙.pdf");
-            assertThat(document.downloadUrl()).isEqualTo("/api/v1/documents/15/file");
-        });
+        assertThat(response.updatedWiki().evidenceDocuments()).satisfiesExactly(
+                document -> {
+                    assertThat(document.documentId()).isEqualTo("15");
+                    assertThat(document.originalFileName()).isEqualTo("취업규칙.pdf");
+                    assertThat(document.downloadUrl()).isEqualTo("/api/v1/documents/15/file");
+                },
+                document -> {
+                    assertThat(document.documentId()).isEqualTo("817");
+                    assertThat(document.originalFileName()).isEqualTo("관리자지시-20260805-1600-w101.md");
+                    assertThat(document.downloadUrl()).isEqualTo("/api/v1/documents/817/file");
+                }
+        );
         assertThat(response.updatedWiki().relatedWikis()).singleElement().satisfies(relatedWiki -> {
             assertThat(relatedWiki.wikiId()).isEqualTo("108");
             assertThat(relatedWiki.title()).isEqualTo("근태 관리");

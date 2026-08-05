@@ -361,6 +361,22 @@ def test_missing_admin_instruction_document_id_is_rejected():
     assert response.json()["code"] == "INVALID_WIKI_EDIT_REQUEST"
 
 
+def test_empty_admin_instruction_document_id_is_rejected():
+    """빈 문자열은 신뢰할 원본문서 식별자가 될 수 없다."""
+    response = _post(EditingRuntime(), dict(REQUEST, adminInstructionDocumentId=""))
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "INVALID_WIKI_EDIT_REQUEST"
+
+
+def test_whitespace_admin_instruction_document_id_is_rejected():
+    """공백뿐인 값도 기존 Wiki 수정 요청 검증 오류 계약으로 거절한다."""
+    response = _post(EditingRuntime(), dict(REQUEST, adminInstructionDocumentId="   "))
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "INVALID_WIKI_EDIT_REQUEST"
+
+
 def test_instruction_text_limits_scope_to_the_named_page():
     text = edit_instruction(PAGE_ADDRESS, SCOPE, "줄여줘", [], "817")
     assert "요청과 무관한" in text        # FR-AI-006 부분 재작성

@@ -16,13 +16,18 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Service
 public class AdminInstructionDocumentService {
 
+    private static final Logger log = LoggerFactory.getLogger(AdminInstructionDocumentService.class);
     private static final String CATEGORY_NAME = "관리자 지시";
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
     private static final DateTimeFormatter FILE_TIMESTAMP_FORMATTER =
@@ -80,6 +85,12 @@ public class AdminInstructionDocumentService {
                 markdown.getBytes(StandardCharsets.UTF_8).length
         ));
 
+        List<String> storedPaths = List.of(
+                "wiki/" + wiki.scopeKey() + "/sources/" + document.id() + "/original.md",
+                "wiki/" + wiki.scopeKey() + "/sources/" + document.id() + "/parsed.md"
+        );
+        boolean rollbackCleanupRegistered = registerRollbackCleanup(storedPaths);
+
         try {
             String originalPath = fileStorage.storeSynthesizedOriginal(wiki.scopeKey(), document.id(), markdown);
             String parsedPath = fileStorage.storeParsedMarkdown(wiki.scopeKey(), document.id(), markdown);
@@ -90,7 +101,40 @@ public class AdminInstructionDocumentService {
             wiki.addDocumentRefs(List.of(document.id()));
             return document.id();
         } catch (IOException exception) {
+            if (!rollbackCleanupRegistered) {
+                deleteQuietly(storedPaths);
+            }
             throw new UncheckedIOException(exception);
+        } catch (RuntimeException exception) {
+            if (!rollbackCleanupRegistered) {
+                deleteQuietly(storedPaths);
+            }
+            throw exception;
+        }
+    }
+
+    private boolean registerRollbackCleanup(List<String> storedPaths) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            return false;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status != STATUS_COMMITTED) {
+                    deleteQuietly(storedPaths);
+                }
+            }
+        });
+        return true;
+    }
+
+    private void deleteQuietly(List<String> storedPaths) {
+        for (String storedPath : storedPaths) {
+            try {
+                fileStorage.delete(storedPath);
+            } catch (IOException cleanupException) {
+                log.warn("롤백된 관리자 지시 파일을 정리하지 못했습니다: {}", storedPath, cleanupException);
+            }
         }
     }
 }

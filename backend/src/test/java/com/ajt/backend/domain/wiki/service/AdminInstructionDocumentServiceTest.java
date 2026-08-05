@@ -20,6 +20,8 @@ import com.ajt.backend.domain.wiki.model.Wiki;
 import com.ajt.backend.domain.wiki.repository.WikiRepository;
 import com.ajt.backend.global.error.BusinessException;
 import com.ajt.backend.global.error.ErrorCode;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.Optional;
@@ -32,6 +34,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("관리자 지시 근거 문서 생성")
@@ -157,6 +161,56 @@ class AdminInstructionDocumentServiceTest {
         verify(documentCategoryRepository, never()).save(any(DocumentCategory.class));
         verify(documentRepository, never()).save(any(Document.class));
         verifyNoInteractions(fileStorage);
+    }
+
+    @Test
+    @DisplayName("파싱 파일 저장이 실패하면 부분 저장된 합성 원문과 파싱 경로를 정리한다")
+    void cleansPartiallyStoredFilesWhenParsedWriteFails() throws Exception {
+        prepareSuccessfulPersistence();
+        given(fileStorage.storeSynthesizedOriginal(eq("ALL"), eq(DOCUMENT_ID), anyString()))
+                .willReturn("wiki/ALL/sources/817/original.md");
+        given(fileStorage.storeParsedMarkdown(eq("ALL"), eq(DOCUMENT_ID), anyString()))
+                .willThrow(new IOException("parsed write failed"));
+
+        assertThatThrownBy(() -> service.create(WIKI_ID, ADMIN_MEMBER_ID, "휴가 일수를 4일로 변경"))
+                .isInstanceOf(UncheckedIOException.class);
+
+        verify(fileStorage).delete("wiki/ALL/sources/817/original.md");
+        verify(fileStorage).delete("wiki/ALL/sources/817/parsed.md");
+    }
+
+    @Test
+    @DisplayName("DB 트랜잭션이 롤백되면 먼저 쓴 합성 원문과 파싱 파일을 정리한다")
+    void cleansStoredFilesWhenTransactionRollsBack() throws Exception {
+        prepareSuccessfulPersistence();
+        given(fileStorage.storeSynthesizedOriginal(eq("ALL"), eq(DOCUMENT_ID), anyString()))
+                .willReturn("wiki/ALL/sources/817/original.md");
+        given(fileStorage.storeParsedMarkdown(eq("ALL"), eq(DOCUMENT_ID), anyString()))
+                .willReturn("wiki/ALL/sources/817/parsed.md");
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.create(WIKI_ID, ADMIN_MEMBER_ID, "휴가 일수를 4일로 변경");
+            TransactionSynchronizationManager.getSynchronizations().forEach(synchronization ->
+                    synchronization.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        verify(fileStorage).delete("wiki/ALL/sources/817/original.md");
+        verify(fileStorage).delete("wiki/ALL/sources/817/parsed.md");
+    }
+
+    private void prepareSuccessfulPersistence() throws Exception {
+        DocumentCategory category = DocumentCategory.create("ALL", "관리자 지시", null);
+        assignId(category, CATEGORY_ID);
+        given(documentCategoryRepository.findByScopeKeyAndName("ALL", "관리자 지시"))
+                .willReturn(Optional.of(category));
+        given(documentRepository.save(any(Document.class))).willAnswer(invocation -> {
+            Document document = invocation.getArgument(0);
+            assignId(document, DOCUMENT_ID);
+            return document;
+        });
     }
 
     private static void assignId(Object target, long id) throws ReflectiveOperationException {
