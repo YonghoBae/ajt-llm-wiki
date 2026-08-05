@@ -563,6 +563,39 @@ class WikiTransformationApplierTest {
                 .doesNotContain("(pages/101.md)");
     }
 
+    @Test
+    @DisplayName("해시 경로와 숫자 경로가 두 카테고리에 섞여도 목차 전체가 카테고리명→제목순으로 그려진다")
+    void indexMixesHashAndNumericPathsSortedByCategoryThenTitle() throws Exception {
+        // 실제 데이터 모양: AI 가 만든 위키는 해시 경로, 시드가 만든 위키는 숫자 경로다.
+        // wikiId 로 되돌리면 해시 경로 두 항목의 링크만 pages/{wikiId}.md 로 바뀌고,
+        // 이미 pages/{wikiId}.md 형태인 숫자 경로 항목은 바뀌지 않는다 — 그래서 해시 경로가
+        // 최소 하나 있어야 회귀를 구분할 수 있다.
+        existingCategory(10L, "인사");
+        existingCategory(20L, "보안");
+
+        Wiki leavePolicy = existingWiki(101L, 10L, "휴가 규정");
+        leavePolicy.assignStoragePath("wiki/ALL/pages/a67336b0c716.md");
+        leavePolicy.changeSummary("연차 기준");
+
+        Wiki welfare = existingWiki(102L, 10L, "복지 제도");
+        welfare.changeSummary("복지 안내");
+
+        Wiki accessPolicy = existingWiki(201L, 20L, "출입 정책");
+        accessPolicy.assignStoragePath("wiki/ALL/pages/b91f2c0a33dd.md");
+        accessPolicy.changeSummary("출입증 발급");
+
+        applier.apply(SCOPE_KEY, DOCUMENT_ID, new WikiTransformationResponse(
+                "요약", List.of(), List.of(), List.of(), List.of()));
+
+        ArgumentCaptor<String> index = ArgumentCaptor.forClass(String.class);
+        then(wikiFileMutation).should().storeIndex(eq(SCOPE_KEY), index.capture());
+        assertThat(index.getValue()).isEqualTo(
+                "# 목차\n"
+                        + "\n- [출입 정책](pages/b91f2c0a33dd.md) — 출입증 발급"
+                        + "\n- [복지 제도](pages/102.md) — 복지 안내"
+                        + "\n- [휴가 규정](pages/a67336b0c716.md) — 연차 기준");
+    }
+
     private Wiki existingWiki(long id, long categoryId, String title) throws ReflectiveOperationException {
         Wiki wiki = Wiki.create(SCOPE_KEY, categoryId, title);
         assignId(wiki, id);
