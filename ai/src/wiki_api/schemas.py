@@ -177,6 +177,7 @@ class EditRequest(Strict):
     # 계약 1.6.0. 변환과 같다 — S15P11B106-175 에서 필수가 됐다.
     wikiCapability: str
     scopeVersion: int
+    adminInstructionDocumentId: str
     chatHistory: list[ChatMessage] = Field(default_factory=list)
 
 
