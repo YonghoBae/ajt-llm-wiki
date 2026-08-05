@@ -352,7 +352,7 @@ public class WikiTransformationApplier {
     }
 
     /**
-     * AI 가 준 항목은 목차의 모양이 아니라 <b>요약·제목의 제안</b>이다. 목차 파일 자체는
+     * AI 가 준 항목은 목차의 모양이 아니라 <b>요약의 제안</b>이다. 목차 파일 자체는
      * DB 로 그린다({@link #liveEntries}) — AI 가 언급하지 않은 Wiki 가 빠지거나, AI 가 항목을
      * 주지 않은 요청에서 옛 목차의 죽은 항목이 남는 것이 이 파일이 깨지는 두 경로였다.
      */
@@ -387,8 +387,22 @@ public class WikiTransformationApplier {
                         .comparing((Wiki wiki) ->
                                 categoryNames.getOrDefault(wiki.wikiCategoryId(), ""))
                         .thenComparing(Wiki::title))
-                .map(wiki -> new WikiIndex.Entry(wiki.id(), wiki.title(), wiki.summary()))
+                .map(wiki -> new WikiIndex.Entry(
+                        indexLinkTarget(scopeKey, wiki.wikiPath()), wiki.title(), wiki.summary()))
                 .toList();
+    }
+
+    /**
+     * 저장 경로에서 목차 링크 주소를 만든다: {@code wiki/{scopeKey}/pages/x.md} → {@code pages/x.md}.
+     *
+     * <p><b>{@code wikiId} 로 만들지 않는다.</b> AI 하이드레이션이 같은 {@code wiki_path} 로
+     * 페이지 주소를 만들기 때문에(그쪽 {@code address_from_wiki_path}), 여기서 다른 출처를 쓰면
+     * 두 이름이 갈린다. 갈린 이름을 메우는 변환이 실패한 항목은 {@code dangling-link} 로 그
+     * 공간의 문서 처리를 영구히 막았다.
+     */
+    private static String indexLinkTarget(String scopeKey, String wikiPath) {
+        String prefix = "wiki/" + scopeKey + "/";
+        return wikiPath.startsWith(prefix) ? wikiPath.substring(prefix.length()) : wikiPath;
     }
 
     private long resolveCategoryId(String scopeKey, String categoryRef, Map<String, Long> categoryIdsByRef) {

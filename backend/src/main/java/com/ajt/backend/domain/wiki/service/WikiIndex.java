@@ -39,18 +39,26 @@ public final class WikiIndex {
         return trimmed.isEmpty() ? null : trimmed;
     }
 
-    public record Entry(long wikiId, String title, String summary) {
+    /**
+     * @param linkTarget 목차가 링크할 주소. <b>{@code wiki.wiki_path} 에서 유도한다.</b>
+     *                   {@code wikiId} 로 만들면 하이드레이션 주소와 갈려 dangling-link 가 된다
+     */
+    public record Entry(String linkTarget, String title, String summary) {
 
         public Entry {
+            linkTarget = normalize(linkTarget);
             title = normalize(title);
             summary = normalize(summary);
+            if (linkTarget == null) {
+                throw new IllegalArgumentException("목차 항목 링크 주소는 비어 있을 수 없습니다.");
+            }
             if (title == null) {
                 throw new IllegalArgumentException("목차 항목 제목은 비어 있을 수 없습니다.");
             }
         }
 
         String toMarkdown() {
-            String link = "- [%s](pages/%d.md)".formatted(title, wikiId);
+            String link = "- [%s](%s)".formatted(title, linkTarget);
             return summary == null ? link : link + SUMMARY_SEPARATOR + summary;
         }
     }

@@ -181,7 +181,7 @@ class WikiTransformationApplierTest {
         );
         then(wikiFileMutation).should().storeIndex(
                 SCOPE_KEY,
-                "# 목차\n\n- [휴가 규정](pages/101.md) — 연차와 반차 사용 기준"
+                "# 목차\n\n- [휴가 규정](pages/leave-policy.md) — 연차와 반차 사용 기준"
         );
     }
 
@@ -542,6 +542,25 @@ class WikiTransformationApplierTest {
         assertThatThrownBy(() -> applier.apply(SCOPE_KEY, DOCUMENT_ID, response))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("본문이 비어 있습니다");
+    }
+
+    @Test
+    @DisplayName("목차 링크가 wiki_path 의 파일 이름을 따른다")
+    void indexLinksFollowTheStoredWikiPath() throws Exception {
+        // 해시 경로(AI 가 만든 위키)와 숫자 경로(시드가 만든 위키)가 섞여 있어도
+        // 둘 다 wiki_path 에서 유도되어야 한다.
+        existingCategory(10L, "인사");
+        Wiki hashed = existingWiki(101L, 10L, "휴가 규정");
+        hashed.assignStoragePath("wiki/ALL/pages/a67336b0c716.md");
+
+        applier.apply(SCOPE_KEY, DOCUMENT_ID, new WikiTransformationResponse(
+                "요약", List.of(), List.of(), List.of(), List.of()));
+
+        ArgumentCaptor<String> index = ArgumentCaptor.forClass(String.class);
+        then(wikiFileMutation).should().storeIndex(eq(SCOPE_KEY), index.capture());
+        assertThat(index.getValue())
+                .contains("(pages/a67336b0c716.md)")
+                .doesNotContain("(pages/101.md)");
     }
 
     private Wiki existingWiki(long id, long categoryId, String title) throws ReflectiveOperationException {
