@@ -28,6 +28,7 @@ import com.ajt.backend.global.error.BusinessException;
 import com.ajt.backend.global.error.ErrorCode;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -285,19 +286,30 @@ public class WikiChatMessageService {
      * 역방향까지 읽는 이유는 두 가지입니다 — 반영 경로가 source 에만 쓰던 기간에 쌓인 반쪽
      * 관계가 보정 전에도 화면에 맞게 보여야 하고, 이후 어떤 경로로 반쪽이 생겨도 화면은
      * 옳아야 합니다. {@code InternalWikiQueryService#relations} 가 이미 같은 방식입니다.
+     *
+     * <p>순서는 내 목록의 저장 순서 → 나를 가리키는 쪽 id 순이며, 요청마다 달라지면 안 됩니다.
      */
     private List<WikiDetailResponse.RelatedWiki> relatedWikis(
             String scopeKey, long wikiId, List<Long> wikiRefs) {
+        List<Wiki> inScope = wikiRepository.findAllByScopeKey(scopeKey);
+        Map<Long, Wiki> inScopeById = new LinkedHashMap<>();
+        inScope.forEach(candidate -> inScopeById.put(candidate.id(), candidate));
+
+        // 내 목록은 저장된 순서를 지킨다. 화면 순서가 요청마다 흔들리지 않아야 한다.
         Map<Long, Wiki> relatedById = new LinkedHashMap<>();
-        if (!wikiRefs.isEmpty()) {
-            wikiRepository.findAllByScopeKeyAndIdIn(scopeKey, wikiRefs)
-                    .forEach(related -> relatedById.put(related.id(), related));
-        }
-        for (Wiki candidate : wikiRepository.findAllByScopeKey(scopeKey)) {
-            if (candidate.id() != wikiId && candidate.wikiRefs().contains(wikiId)) {
-                relatedById.putIfAbsent(candidate.id(), candidate);
+        for (Long refId : wikiRefs) {
+            Wiki related = inScopeById.get(refId);
+            if (related != null) {
+                relatedById.put(refId, related);
             }
         }
+        // 나를 가리키는 쪽은 저장된 순서가 없으므로 id 순으로 고정한다.
+        inScope.stream()
+                .filter(candidate -> candidate.id() != wikiId)
+                .filter(candidate -> candidate.wikiRefs().contains(wikiId))
+                .sorted(Comparator.comparing(Wiki::id))
+                .forEach(candidate -> relatedById.putIfAbsent(candidate.id(), candidate));
+
         return relatedById.values().stream()
                 .map(related -> new WikiDetailResponse.RelatedWiki(
                         String.valueOf(related.id()),
