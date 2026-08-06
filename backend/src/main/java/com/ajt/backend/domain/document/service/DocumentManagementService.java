@@ -15,6 +15,7 @@ import com.ajt.backend.domain.document.api.DocumentSummaryResponse;
 import com.ajt.backend.domain.document.api.DocumentUpdateResponse;
 import com.ajt.backend.domain.document.api.DocumentUploadRequest;
 import com.ajt.backend.domain.document.model.AiJob;
+import com.ajt.backend.domain.document.model.AiJobStatus;
 import com.ajt.backend.domain.document.model.Document;
 import com.ajt.backend.domain.document.model.DocumentCategory;
 import com.ajt.backend.domain.document.model.DocumentStatus;
@@ -38,13 +39,13 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -117,8 +118,11 @@ public class DocumentManagementService {
         CurrentMember currentMember = requireAdmin();
         Document document = findDocument(documentId);
         requireDocumentScope(currentMember, document);
-        DocumentCategory category = documentCategoryRepository.findById(document.documentCategoryId())
-                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        // 확정 전 업로드는 카테고리가 없다(S15P11B106-276). findById(null)은 예외를 던지므로 건너뛴다.
+        DocumentCategory category = document.documentCategoryId() == null
+                ? null
+                : documentCategoryRepository.findById(document.documentCategoryId())
+                        .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
 
         return toDetail(document, category);
     }
@@ -175,7 +179,7 @@ public class DocumentManagementService {
                 String.valueOf(job.id()),
                 String.valueOf(document.id()),
                 job.status().name().toLowerCase(),
-                LocalDateTime.now()
+                Instant.now()
         );
     }
 
@@ -356,6 +360,14 @@ public class DocumentManagementService {
         String oldScopeKey = document.scopeKey();
         boolean scopeChanged = !oldScopeKey.equals(newScopeKey);
         ensureWikiScope(newScope);
+
+        // 아직 한 번도 처리되지 않은 문서는 걷어낼 Wiki도, 재처리할 것도 없다(S15P11B106-276).
+        // 파일을 올린 직후 분류를 지정하는 경우가 여기다 — 파일만 새 범위로 옮기고 끝낸다.
+        // 이 분기가 없으면 빈 재처리 작업이 생기고, 옛 범위에서 존재하지 않는 Wiki를 걷어내려 한다.
+        if (isUnprocessed(document)) {
+            return updateUnprocessed(document, request.documentCategoryId(), newScopeKey, scopeChanged, category);
+        }
+
         if (scopeChanged) {
             // 양쪽 범위 중 하나라도 처리 중 문서가 있으면 같은 공간의 Wiki를 동시에 고치게 되므로 충돌로 막는다.
             ensureScopeNotProcessing(oldScopeKey);
@@ -466,6 +478,48 @@ public class DocumentManagementService {
         }
     }
 
+    /**
+     * 아직 AI 작업을 거치지 않은 문서인지 판단합니다(S15P11B106-276).
+     *
+     * <p>UPLOADED이면서 연결된 Wiki가 없으면 이 문서를 근거로 만들어진 Wiki가 없다는 뜻이다.
+     * 실패·취소 후 UPLOADED로 되돌려진 문서는 Wiki 참조가 남아 있어 여기에 걸리지 않는다.
+     */
+    private boolean isUnprocessed(Document document) {
+        return document.status() == DocumentStatus.UPLOADED && document.documentWikiRefs().isEmpty();
+    }
+
+    /**
+     * 처리 전 문서의 분류를 확정합니다. 재처리·걷어내기 없이 메타데이터와 파일 위치만 맞춘다.
+     * 응답의 jobId는 null이다 — 만들어진 작업이 없다는 뜻이며, 프론트는 이 값을 실패로 보지 않는다.
+     */
+    private DocumentUpdateResponse updateUnprocessed(
+            Document document,
+            long documentCategoryId,
+            String newScopeKey,
+            boolean scopeChanged,
+            DocumentCategory category
+    ) {
+        if (!scopeChanged) {
+            document.changeCategoryAndScope(documentCategoryId, newScopeKey);
+            return new DocumentUpdateResponse(null, null, List.of(), toDetail(document, category));
+        }
+        try {
+            DocumentFileMutation fileMutation = documentFileStorage.moveToScope(
+                    document.originalPath(), document.parsedPath(), newScopeKey, document.id());
+            try {
+                document.changeCategoryScopeAndPaths(
+                        documentCategoryId, newScopeKey, fileMutation.originalPath(), fileMutation.parsedPath());
+                registerFileRollback(fileMutation);
+            } catch (RuntimeException exception) {
+                rollbackFileMutation(fileMutation, exception);
+                throw exception;
+            }
+        } catch (IOException exception) {
+            throw new UncheckedIOException(exception);
+        }
+        return new DocumentUpdateResponse(null, null, List.of(), toDetail(document, category));
+    }
+
     private void registerFileRollback(DocumentFileMutation fileMutation) {
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
             fileMutation.discardBackup();
@@ -555,9 +609,28 @@ public class DocumentManagementService {
     // 삭제)를 document_removed 단건으로 처리하므로 남은 문서를 다시 반영할 이유가 없다.
     // 남은 문서가 0개일 때 빈 작업이 FAILED로 마감되던 허위 실패(옛 리뷰 #3)도 함께 사라졌다.
 
+    /**
+     * 아직 끝나지 않은 작업에 들어간 문서 ID 들입니다(S15P11B106-284).
+     *
+     * <p>문서 상태로는 판단할 수 없다. 작업이 시작돼도 워커가 그 문서를 집을 때까지 문서는
+     * UPLOADED 로 남고, 동시 실행 수 제한 때문에 그 창이 몇 분씩 된다. 그 사이 문서가 대기
+     * 목록에 남아 있으면 관리자가 지울 수 있고, 지우면 워커가 문서를 못 찾아 작업이 깨진다.
+     */
+    private Set<Long> documentIdsInActiveJobs() {
+        return aiJobRepository.findAllByStatusIn(List.of(AiJobStatus.WAITING, AiJobStatus.PROCESSING))
+                .stream()
+                .flatMap(job -> job.documentIds().stream())
+                .collect(Collectors.toSet());
+    }
+
     private void ensureNotInProgress(Document document) {
         if (document.isInProgress()) {
             throw new BusinessException(ErrorCode.INVALID_DOCUMENT_STATUS);
+        }
+        // 작업에 들어간 문서는 아직 UPLOADED 여도 지울 수 없다 — 지우면 그 작업이 깨진다.
+        if (documentIdsInActiveJobs().contains(document.id())) {
+            throw new BusinessException(
+                    ErrorCode.INVALID_DOCUMENT_STATUS, "AI 작업이 진행 중인 문서는 지울 수 없습니다.");
         }
     }
 
@@ -616,8 +689,9 @@ public class DocumentManagementService {
                 document.originalFileName(),
                 document.mimeType(),
                 document.fileSize(),
-                String.valueOf(document.documentCategoryId()),
-                category.name(),
+                // 확정 전 업로드는 카테고리가 없다. "null" 문자열을 내려보내지 않는다.
+                document.documentCategoryId() == null ? null : String.valueOf(document.documentCategoryId()),
+                category == null ? null : category.name(),
                 document.scopeKey(),
                 scope.visibilityType(),
                 departmentRefs(scope.departmentIds()),
@@ -665,6 +739,7 @@ public class DocumentManagementService {
             Long departmentId,
             String uploadedFrom,
             String uploadedTo,
+            Boolean classified,
             String sort
     ) {
         CurrentMember currentMember = currentMemberProvider.currentMember();
@@ -692,15 +767,27 @@ public class DocumentManagementService {
         }
 
         Pageable pageable = createPageable(page, size, sort);
+        // 작업에 들어간 문서는 status=uploaded 조회에서 뺀다(S15P11B106-284).
+        //
+        // 대기 목록이 status=uploaded 로 조회하는데, 작업이 시작돼도 워커가 그 문서를 집을
+        // 때까지 문서는 UPLOADED 로 남는다(동시 실행 수 제한으로 몇 분). 그대로 두면 이미
+        // 시작한 문서가 대기 목록에 남아 「시작을 눌렀는데 그대로네」 하고 지우게 되고,
+        // 지우면 워커가 문서를 못 찾아 작업이 「문서를 찾을 수 없습니다」로 깨진다.
+        Set<Long> excludedIds = DocumentStatus.UPLOADED.name().equalsIgnoreCase(status)
+                ? documentIdsInActiveJobs()
+                : Set.of();
         Specification<Document> specification = documentSpecification(
-                allowedScopeKeys, scopeKey, categoryId, status, keyword, fileType, uploadedFrom, uploadedTo);
+                allowedScopeKeys, scopeKey, categoryId, status, keyword, fileType, uploadedFrom, uploadedTo,
+                classified, excludedIds);
         Page<Document> documents = documentRepository.findAll(specification, pageable);
 
         // 카테고리명·업로더명·공개범위 부서명을 문서마다 개별 조회하면 N+1이 되므로 페이지 단위로 한 번에 모아 매핑한다.
         // 리뷰: 매핑에 없으면(카테고리 삭제 등) 이름은 null로 내려간다(목록 자체는 정상).
         List<Document> content = documents.getContent();
+        // 확정 전 문서는 카테고리가 null이다(S15P11B106-276). null을 그대로 넘기면 findAllById가 깨진다.
         Set<Long> categoryIds = content.stream()
                 .map(Document::documentCategoryId)
+                .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
         Map<Long, String> categoryNames = documentCategoryRepository.findAllById(categoryIds).stream()
                 .collect(Collectors.toMap(DocumentCategory::id, DocumentCategory::name));
@@ -774,7 +861,9 @@ public class DocumentManagementService {
             String keyword,
             String fileType,
             String uploadedFrom,
-            String uploadedTo
+            String uploadedTo,
+            Boolean classified,
+            Set<Long> excludedIds
     ) {
         return (root, query, criteriaBuilder) -> {
             List<Predicate> predicates = new ArrayList<>();
@@ -789,6 +878,16 @@ public class DocumentManagementService {
             }
             if (categoryId != null) {
                 predicates.add(criteriaBuilder.equal(root.get("documentCategoryId"), categoryId));
+            }
+            // classified 필터(S15P11B106-276): 분류가 끝난 문서만/확정 전 문서만 골라 본다.
+            // 대기 목록 화면이 false로 조회해 새로고침 후에도 목록을 되살린다.
+            if (classified != null) {
+                predicates.add(classified
+                        ? criteriaBuilder.isNotNull(root.get("documentCategoryId"))
+                        : criteriaBuilder.isNull(root.get("documentCategoryId")));
+            }
+            if (excludedIds != null && !excludedIds.isEmpty()) {
+                predicates.add(criteriaBuilder.not(root.get("id").in(excludedIds)));
             }
             if (status != null && !status.isBlank()) {
                 predicates.add(criteriaBuilder.equal(root.get("status"), parseStatus(status)));
