@@ -32,7 +32,7 @@ REQUEST = {
 }
 
 READ_BOTH = [("read_wiki", {"scopeKey": "ALL", "wikiId": "101"}),
-             ("read_schedule", {"scheduleId": "31"})]
+             ("read_schedules", {"scheduleIds": ["31"]})]
 
 REPORT = {"answer": "연차는 15일입니다.", "usedWikiIds": ["101"],
           "usedScheduleIds": ["31"], "questionType": "mixed"}
@@ -65,7 +65,7 @@ def test_다섯_도구를_모두_붙인다(monkeypatch):
     _post(monkeypatch, runtime)
 
     assert set(runtime.tool_names) == {"search_wiki", "read_wiki", "read_wiki_index",
-                                       "list_schedules", "read_schedule"}
+                                       "list_schedules", "read_schedules"}
 
 
 def test_지침에_목차와_이전_대화가_실리고_질문은_따로_간다(monkeypatch):

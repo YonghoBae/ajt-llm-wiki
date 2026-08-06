@@ -8,6 +8,7 @@
   * `questionType` 이 **질문**과 맞는다 — 읽은 자료의 종류가 아니다 (FR-QNA-002)
   * 가짜 창구에 조회가 실제로 도달했다
   * 일정 질문에서 **기간이 오늘 기준으로** 잡혔다 — 지침의 오늘 날짜가 먹는지 보는 것이다
+  * `--expect-min-schedules` 를 주면 **일정 출처 건수**가 그만큼 되는지 (S15P11B106-291)
 
 쓰는 것: 가짜 조회 창구(`query_gateway.py`)를 이 프로세스에서 띄우고, 이미 떠 있는 AI
 서버(`--api`)에 요청 1건을 보낸다. **AI 서버는 직접 띄운다** — 모델 키·런타임을 이 스크립트가
@@ -18,6 +19,14 @@ INTERNAL_API_KEY=k AI_RUNTIME=deepagents AI_MODEL=openai:gpt-4o-mini \\
   AI_BACKEND_BASE_URL=http://127.0.0.1:8090 \\
   uv run python -m wiki_api.serve --port 8000 &
 uv run python experiments/chat_agent_sim.py --api http://127.0.0.1:8000 --key k
+```
+
+다건 일정 질문 (`chat_questions.json` 의 일정 5건 중 8월 시작이 4건 — 9001·9003·9004·9005):
+
+```bash
+uv run python experiments/chat_agent_sim.py --api http://127.0.0.1:8000 --key k \\
+  --question "8월에 있는 일정 전부 알려줘." \\
+  --expect-type schedule --expect-min-schedules 4
 ```
 """
 
@@ -82,6 +91,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--question", default="다음 전사 일정과 연차 규정을 알려줘.")
     parser.add_argument("--expect-type", default="mixed",
                         choices=["wiki", "schedule", "mixed"])
+    # **건수를 세지 않으면 「1건만 답한다」가 통과한다** (S15P11B106-291). `sources` 가
+    # 비었는지만 보던 검사는 근거 1건짜리 답을 정상으로 읽었다.
+    parser.add_argument("--expect-min-schedules", type=int, default=0,
+                        help="일정 출처 최소 건수. 다건 일정 질문에 쓴다")
     args = parser.parse_args(argv)
 
     plan = json.loads(args.plan.read_text(encoding="utf-8"))
@@ -124,6 +137,11 @@ def main(argv: list[str] | None = None) -> int:
     for source in payload.get("sources") or []:
         if not source.get("title"):
             problems.append(f"title 이 없는 출처: {source}")
+    schedules_used = [s for s in payload.get("sources") or []
+                      if s.get("scheduleId")]
+    if len(schedules_used) < args.expect_min_schedules:
+        problems.append(f"일정 출처가 {len(schedules_used)}건이다 "
+                        f"(기대 최소 {args.expect_min_schedules}건)")
     if payload.get("questionType") != args.expect_type:
         problems.append(f"questionType 이 {payload.get('questionType')} 다 "
                         f"(질문 기준 기대값 {args.expect_type})")

@@ -73,8 +73,21 @@ def test_guide_states_the_hard_rules():
     text = chat_guide([], [], today=date(2026, 7, 31))
 
     assert "read_wiki" in text          # 본문을 읽어야 한다는 것을 도구 이름으로 못박는다
-    assert "read_schedule" in text
+    assert "read_schedules" in text
     assert "모른다" in text
+
+
+def test_guide_tells_the_model_to_read_every_matching_schedule_at_once():
+    """일정 질문에 근거가 1건만 나가던 원인 중 하나가 지침이다 (S15P11B106-291).
+
+    「필요한 것을 읽는다」로는 여러 건을 물어도 하나만 읽고 짧게 답하는 것이 지침에
+    맞는 행동이 된다. 출처는 읽은 것만 되므로 그대로 근거 1건짜리 답이 나간다.
+    """
+    text = chat_guide([], [], today=date(2026, 7, 31))
+
+    assert "read_schedules" in text
+    assert "전부" in text                # 해당하는 일정을 다 읽으라고 못박는다
+    assert "한 번에" in text             # 그리고 한 호출에 모아 부르라고 한다
 
 
 def _report(answer="연차는 15일입니다.", wikis=(), schedules=(), kind="wiki"):
@@ -86,7 +99,7 @@ def test_sources_are_what_the_model_used_and_actually_read():
     ledger = ReadLedger()
     ledger.note_wiki("101", "휴가 규정")
     ledger.note_schedule("31", "8월 워크샵")
-    run = RunResult(text="", tool_calls={"read_wiki": 1, "read_schedule": 1},
+    run = RunResult(text="", tool_calls={"read_wiki": 1, "read_schedules": 1},
                     structured=_report(wikis=["101"], schedules=["31"], kind="mixed"))
 
     response = build_response(run, ledger)

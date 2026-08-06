@@ -190,6 +190,10 @@ MAX_SCHEDULE_ROWS = 50
 _SCHEDULE_LIST_KEYS = ("scheduleId", "title", "startAt", "endAt", "targetText",
                        "location")
 
+# 한 번에 읽을 일정 수 상한. 도구 하나가 백엔드를 이 횟수만큼 순차로 부르므로 시간
+# 상한(`answer.TIMEOUT_SECONDS`)을 혼자 다 먹지 않게 막는다.
+MAX_SCHEDULE_READS = 10
+
 
 def build_schedule_tools(client: ChatQueryClient,
                          ledger: ReadLedger) -> list[AgentTool]:
@@ -212,17 +216,32 @@ def build_schedule_tools(client: ChatQueryClient,
             text += "\n(기간 안에 일정이 더 있습니다. 기간을 좁혀 다시 부르십시오)"
         return text
 
-    def read_schedule(scheduleId: str) -> str:
-        try:
-            body = client.get(f"/internal/v1/schedules/{scheduleId}",
-                              params={"questionId": client.question_id})
-        except QueryFailed as failed:
-            logger.warning("read_schedule 실패 — scheduleId=%s: %s", scheduleId, failed)
-            return f"일정 조회에 실패했습니다: {failed}"
-        title = str(body.get("title") or scheduleId)
-        ledger.note_schedule(scheduleId, title)
-        return json.dumps({k: body.get(k) for k in (*_SCHEDULE_LIST_KEYS, "content")},
-                          ensure_ascii=False)
+    def read_schedules(scheduleIds: list[str]) -> str:
+        # 모델이 배열 대신 값 하나를 넣는 일이 있다. 문자열을 그대로 순회하면 글자
+        # 하나하나를 번호로 읽어 전부 실패한다 — 한 턴을 태우지 않고 한 건으로 읽는다.
+        if isinstance(scheduleIds, str):
+            scheduleIds = [scheduleIds]
+        wanted = list(scheduleIds)
+        lines = []
+        for schedule_id in wanted[:MAX_SCHEDULE_READS]:
+            try:
+                body = client.get(f"/internal/v1/schedules/{schedule_id}",
+                                  params={"questionId": client.question_id})
+            except QueryFailed as failed:
+                logger.warning("read_schedules 실패 — scheduleId=%s: %s",
+                               schedule_id, failed)
+                lines.append(f"{schedule_id}: 조회에 실패했습니다 — {failed}")
+                continue
+            title = str(body.get("title") or schedule_id)
+            ledger.note_schedule(schedule_id, title)
+            lines.append(json.dumps(
+                {k: body.get(k) for k in (*_SCHEDULE_LIST_KEYS, "content")},
+                ensure_ascii=False))
+        if len(wanted) > MAX_SCHEDULE_READS:
+            lines.append(f"(한 번에 {MAX_SCHEDULE_READS}건까지만 읽습니다. "
+                         f"남은 {len(wanted) - MAX_SCHEDULE_READS}건이 더 필요하면 "
+                         f"다시 부르십시오)")
+        return "\n".join(lines)
 
     return [
         AgentTool(
@@ -242,12 +261,18 @@ def build_schedule_tools(client: ChatQueryClient,
             call=list_schedules,
         ),
         AgentTool(
-            name="read_schedule",
-            description="일정 하나의 내용을 읽는다. 일정을 근거로 답하려면 이것을 불러야 "
-                        "한다.",
+            name="read_schedules",
+            description="일정의 내용을 읽는다. 일정을 근거로 답하려면 이것을 불러야 "
+                        "한다. **질문에 해당하는 일정을 한 번에 모두 넣어 부른다** — "
+                        "한 건씩 나눠 부르면 정해진 횟수 안에 답을 못 만든다.",
             input_schema={"type": "object",
-                          "properties": {"scheduleId": {"type": "string"}},
-                          "required": ["scheduleId"]},
-            call=read_schedule,
+                          "properties": {
+                              "scheduleIds": {
+                                  "type": "array",
+                                  "items": {"type": "string"},
+                                  "description": "읽을 일정 번호 목록 "
+                                                 f"(최대 {MAX_SCHEDULE_READS}건)"}},
+                          "required": ["scheduleIds"]},
+            call=read_schedules,
         ),
     ]

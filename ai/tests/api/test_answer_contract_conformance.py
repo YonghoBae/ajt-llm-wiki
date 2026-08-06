@@ -96,7 +96,7 @@ def _example_runtime():
             calls.append(("read_wiki", {"scopeKey": "D1-D2",
                                         "wikiId": source["wikiId"]}))
         else:
-            calls.append(("read_schedule", {"scheduleId": source["scheduleId"]}))
+            calls.append(("read_schedules", {"scheduleIds": [source["scheduleId"]]}))
     report = {
         "answer": example["answer"],
         "usedWikiIds": [s["wikiId"] for s in example["sources"]

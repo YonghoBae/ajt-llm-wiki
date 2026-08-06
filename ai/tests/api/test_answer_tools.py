@@ -3,6 +3,7 @@
 import httpx
 
 from wiki_api.answer_tools import (
+    MAX_SCHEDULE_READS,
     MAX_SCHEDULE_ROWS,
     MAX_WIKI_SEARCH_ROWS,
     ChatQueryClient,
@@ -138,22 +139,83 @@ def test_list_schedules_tells_the_agent_when_the_backend_truncated():
                                                           "to": "2026-12-31"})
 
 
-def test_read_schedule_records_the_source():
+def test_read_schedules_reads_every_id_in_one_call():
+    """**한 번에 여러 건을 읽는다** (S15P11B106-291).
+
+    한 건씩만 받으면 턴 상한(5) 안에서 읽을 수 있는 일정이 사실상 1~2건이고, 출처는
+    읽은 것만 되므로 여러 일정을 물어도 근거가 1건만 나갔다.
+    """
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"scheduleId": "31", "title": "8월 워크샵",
-                                         "content": "전사 워크샵 안내",
-                                         "startAt": "2026-08-03T01:00:00Z",
-                                         "endAt": "2026-08-03T09:00:00Z",
-                                         "targetText": "전사", "location": "본사"})
+        schedule_id = request.url.path.rsplit("/", 1)[-1]
+        return httpx.Response(200, json={
+            "scheduleId": schedule_id, "title": f"일정 {schedule_id}",
+            "content": f"내용 {schedule_id}", "startAt": "", "endAt": "",
+            "targetText": "전사", "location": "본사"})
 
     ledger = ReadLedger()
     tools = {t.name: t for t in build_schedule_tools(_client(handler), ledger)}
 
-    text = tools["read_schedule"].call(scheduleId="31")
+    text = tools["read_schedules"].call(scheduleIds=["31", "32", "33"])
+
+    assert "내용 31" in text and "내용 32" in text and "내용 33" in text
+    assert ledger.schedules == [("31", "일정 31"), ("32", "일정 32"),
+                                ("33", "일정 33")]
+
+
+def test_read_schedules_keeps_the_rest_when_one_id_fails():
+    """한 건이 권한 밖이어도 나머지는 근거로 쓸 수 있어야 한다 — 통째로 실패하면
+    「읽은 것이 없다」가 되어 요청 전체가 500 으로 나간다."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        schedule_id = request.url.path.rsplit("/", 1)[-1]
+        if schedule_id == "32":
+            return httpx.Response(404, json={"code": "SCHEDULE_NOT_FOUND"})
+        return httpx.Response(200, json={
+            "scheduleId": schedule_id, "title": f"일정 {schedule_id}",
+            "content": f"내용 {schedule_id}", "startAt": "", "endAt": "",
+            "targetText": "전사", "location": "본사"})
+
+    ledger = ReadLedger()
+    tools = {t.name: t for t in build_schedule_tools(_client(handler), ledger)}
+
+    text = tools["read_schedules"].call(scheduleIds=["31", "32", "33"])
+
+    assert "내용 31" in text and "내용 33" in text
+    assert "32" in text                              # 왜 빠졌는지 모델이 알아야 한다
+    assert [i for i, _ in ledger.schedules] == ["31", "33"]
+
+
+def test_read_schedules_caps_how_many_it_reads_and_says_so():
+    def handler(request: httpx.Request) -> httpx.Response:
+        schedule_id = request.url.path.rsplit("/", 1)[-1]
+        return httpx.Response(200, json={
+            "scheduleId": schedule_id, "title": f"일정 {schedule_id}",
+            "content": "내용", "startAt": "", "endAt": "", "targetText": "",
+            "location": ""})
+
+    ledger = ReadLedger()
+    tools = {t.name: t for t in build_schedule_tools(_client(handler), ledger)}
+
+    text = tools["read_schedules"].call(
+        scheduleIds=[str(i) for i in range(MAX_SCHEDULE_READS + 5)])
+
+    assert len(ledger.schedules) == MAX_SCHEDULE_READS
+    assert "더" in text                              # 잘렸다는 것을 알려 준다
+
+
+def test_read_schedules_accepts_a_bare_id():
+    """모델이 배열 대신 값 하나를 넣는 일이 있다 — 그때 한 턴을 태우지 않는다."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={
+            "scheduleId": "31", "title": "8월 워크샵", "content": "전사 워크샵 안내",
+            "startAt": "", "endAt": "", "targetText": "전사", "location": "본사"})
+
+    ledger = ReadLedger()
+    tools = {t.name: t for t in build_schedule_tools(_client(handler), ledger)}
+
+    text = tools["read_schedules"].call(scheduleIds="31")
 
     assert "전사 워크샵 안내" in text
     assert ledger.schedules == [("31", "8월 워크샵")]
-    assert ledger.title_of_schedule("31") == "8월 워크샵"
 
 
 def test_schedule_rows_are_capped_locally_too():
