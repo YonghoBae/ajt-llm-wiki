@@ -76,6 +76,32 @@ CALL_TIMEOUT_SECONDS = 600
 # turns, so this is well clear of normal work while still bounded.
 MAX_TURNS = 60
 
+# 자식 실행의 턴당 superstep 수. LangGraph 의 `recursion_limit` 은 **턴이 아니라 superstep**
+# 을 센다. 실측(2026-08-06 트레이스): 턴 하나가 `model` · `TodoListMiddleware.after_model` ·
+# `tools` 로 3개를 쓴다.
+#
+# 예전 값은 `MAX_TURNS * 2` 였다 — 실효 상한이 의도의 2/3(모델 호출 40회)였고, 두 실패
+# 트레이스가 정확히 40회에서 끊겼다. 이제는 `turn_limit_middleware` 가 상한을 맡고 이 값은
+# **백스톱**이라 넉넉하게 잡는다: `recursion_limit` 이 먼저 걸리면 `GraphRecursionError` 가
+# 고장으로 뭉개져 상한 도달이 이름을 잃는다.
+RECURSION_LIMIT_PER_TURN = 4
+
+
+def turn_limit_middleware():
+    """위키 경로의 턴 상한. 챗봇 경로(`_run_with_tools`)와 같은 이유로 미들웨어다.
+
+    `recursion_limit` 만으로는 상한 도달이 `GraphRecursionError` 로 나고, 그것이 위키 경로의
+    `except Exception` 에 걸려 「모델 호출 실패」로 뭉개진다 — 상한 도달과 고장을 구분할 수
+    없게 된다 (2026-08-06 01:00 실패가 그렇게 보고됐다).
+
+    `exit_behavior="error"` 다. `"end"` 는 영어 안내문(`Model call limits exceeded: ...`)을
+    마지막 AI 메시지로 끼워 정상 종료처럼 끝내는데, 위키 경로에서 그 메시지는 관리자가 읽는
+    작업 요약이 될 수 있다.
+    """
+    from langchain.agents.middleware import ModelCallLimitMiddleware
+
+    return ModelCallLimitMiddleware(thread_limit=MAX_TURNS, exit_behavior="error")
+
 # 문맥 압축 설정. **트리거는 프로바이더마다 다르다** — 게이트웨이의 요청 크기벽은 모델의
 # 컨텍스트 창과 다른 제약이라, 하나의 값으로 둘을 만족시킬 수 없다.
 #
@@ -506,6 +532,9 @@ class DeepAgentsRuntime:
         )
 
         from deepagents.middleware.summarization import SummarizationMiddleware
+        from langchain.agents.middleware.model_call_limit import (
+            ModelCallLimitExceededError,
+        )
         from langchain.agents.structured_output import ToolStrategy
 
         from .wiki_tools import wiki_agent_tools
@@ -539,7 +568,8 @@ class DeepAgentsRuntime:
             tools=tools,
             subagents=[],
             system_prompt="사내 위키 편집 에이전트다. `guide` 도구를 먼저 불러 작업 방식을 확인한다.",
-            middleware=[self._summarization_middleware(compaction_backend)],
+            middleware=[self._summarization_middleware(compaction_backend),
+                        turn_limit_middleware()],
             response_format=ToolStrategy(AgentReport),
         )
 
@@ -550,10 +580,18 @@ class DeepAgentsRuntime:
             result = await asyncio.wait_for(
                 agent.ainvoke(
                     {"messages": [{"role": "user", "content": instruction}]},
-                    {"recursion_limit": MAX_TURNS * 2},
+                    {"recursion_limit": MAX_TURNS * RECURSION_LIMIT_PER_TURN},
                 ),
                 timeout=limit,
             )
+        except ModelCallLimitExceededError:
+            # 상한 도달은 고장이 아니라 상한 도달이다. `except Exception` 보다 위에 둔다 —
+            # 아래로 내려가면 `GraphRecursionError` 때와 똑같이 뭉개진다. 그때까지 부른
+            # 도구 수를 함께 낸다: 쓰기가 0건이면 검색 루프이고, 도구가 0건이면 상한이
+            # 아니라 모델 호출 실패다 (2026-08-06 실측에서 그 둘을 구분할 수 없었다).
+            return RunResult(
+                text="", tool_calls=counts, elapsed_seconds=elapsed(),
+                error=f"턴 상한 {MAX_TURNS}회에 도달해 끝내지 못했다")
         except (TimeoutError, asyncio.TimeoutError):
             # 작업 공간에 쓰인 것은 남지만 작업이 성공을 보고하지 않았으므로 백엔드가
             # 버린다 (DR-009). `run` 과 같은 규약 — 예외가 아니라 `error` 문장이다.
