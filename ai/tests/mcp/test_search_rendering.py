@@ -250,3 +250,40 @@ async def test_a_different_result_set_is_not_called_out():
     second = await handler_b.search("경조사 휴가", "*", None, 10)
 
     assert "같은 결과" not in second
+
+
+# ---- 세션 경계와 툴 등록 경로 -----------------------------------------------
+#
+# 위의 넷은 `SearchHandler` 를 직접 만들어 부른다. 실제 에이전트는 등록된 `search` 툴을
+# 부르고, 그 툴은 **호출마다 핸들러를 새로 만든다** — 그래서 결과집합 이력이 프로세스
+# 전역에 있다. 그 두 가지(툴 경로에서도 동작하나 · 세션 사이에 새는가)를 여기서 잡는다.
+
+async def test_reset_clears_the_history_between_sessions():
+    """작업이 끝나면 이력을 비운다. 안 그러면 다음 작업의 첫 검색이 남의 이력으로 경고받는다."""
+    from wiki_mcp.tools.search import reset_search_memory
+    reset_search_memory()
+    handler = SearchHandler(FakeLiveFS([_live("pages/aaa.md")]), SCOPE_ROW)
+
+    await handler.search("출장 식비", "*", None, 10)
+    reset_search_memory()
+    after_reset = await handler.search("출장 식비", "*", None, 10)
+
+    assert "같은 결과" not in after_reset
+
+
+async def test_the_session_teardown_actually_calls_the_reset(tmp_path):
+    """`LocalVaultFS.close` 가 리셋을 부른다.
+
+    리셋 함수가 있어도 아무도 안 부르면 이력이 프로세스 수명 내내 쌓인다. 세션 종료가
+    지나는 유일한 자리가 여기다 — 창구 경로의 `FederatedVaultFS.close` 도 이것을 부른다.
+    """
+    from wiki_mcp.tools.search import _seen_result_sets, reset_search_memory
+    from wiki_mcp.vaultfs.local import LocalVaultFS
+
+    reset_search_memory()
+    _seen_result_sets["ALL"] = [frozenset({"pages/aaa.md"})]
+
+    await LocalVaultFS.open(tmp_path, "ALL", "job-1")
+    await LocalVaultFS.close()
+
+    assert _seen_result_sets == {}

@@ -76,15 +76,19 @@ CALL_TIMEOUT_SECONDS = 600
 # turns, so this is well clear of normal work while still bounded.
 MAX_TURNS = 60
 
-# 자식 실행의 턴당 superstep 수. LangGraph 의 `recursion_limit` 은 **턴이 아니라 superstep**
-# 을 센다. 실측(2026-08-06 트레이스): 턴 하나가 `model` · `TodoListMiddleware.after_model` ·
-# `tools` 로 3개를 쓴다.
+# `recursion_limit` 배수. LangGraph 는 **턴이 아니라 superstep** 을 센다.
 #
-# 예전 값은 `MAX_TURNS * 2` 였다 — 실효 상한이 의도의 2/3(모델 호출 40회)였고, 두 실패
-# 트레이스가 정확히 40회에서 끊겼다. 이제는 `turn_limit_middleware` 가 상한을 맡고 이 값은
-# **백스톱**이라 넉넉하게 잡는다: `recursion_limit` 이 먼저 걸리면 `GraphRecursionError` 가
-# 고장으로 뭉개져 상한 도달이 이름을 잃는다.
-RECURSION_LIMIT_PER_TURN = 4
+# 상한은 `turn_limit_middleware` 가 맡는다. 이 값은 **백스톱**이므로 넉넉해야 한다 —
+# 여기가 먼저 걸리면 `GraphRecursionError` 가 나고 그것이 고장으로 뭉개져 상한 도달이
+# 이름을 잃는다. 정확히 그 상태였다(2026-08-06 01:00).
+#
+# **턴당 superstep 은 추정하지 않는다 — 실측이다.** 트레이스에서 3개(`model` ·
+# `TodoListMiddleware.after_model` · `tools`)로 보고 2배(120)를 썼는데, 그 값이 실효 상한을
+# 모델 호출 40회로 만들었다. 4배로 고친 뒤에도 `tests/runtime/test_turn_limit.py` 의 가짜
+# 모델이 **240 superstep / 모델 호출 47회 = 5.1** 을 보여 여전히 백스톱이 먼저 걸렸다.
+# 요약 미들웨어가 도는 턴은 더 쓴다. 8배는 그 실측(5.1)에 여유를 얹은 것이고, 그래도
+# 폭주는 미들웨어가 60회에서 끊으므로 이 값이 커진다고 잡이 길어지지 않는다.
+RECURSION_LIMIT_PER_TURN = 8
 
 
 def turn_limit_middleware():

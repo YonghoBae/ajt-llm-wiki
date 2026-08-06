@@ -24,21 +24,16 @@ from agent_runtime.deep_agents import (  # noqa: E402
 )
 
 
-def test_턴당_superstep_을_실측값으로_잡는다():
-    """`model` · `TodoListMiddleware.after_model` · `tools` 로 3개다.
-
-    2 였을 때 실효 상한이 `MAX_TURNS` 의 2/3 였다. 여유를 두어 미들웨어가 먼저 걸리게 한다 —
-    `recursion_limit` 은 이제 백스톱이지 상한이 아니다.
-    """
-    assert RECURSION_LIMIT_PER_TURN >= 3
-
-
-def test_recursion_limit_이_미들웨어_상한보다_넉넉하다():
+def test_recursion_limit_이_실측_superstep_보다_넉넉하다():
     """미들웨어가 먼저 걸려야 상한 도달이 이름을 갖는다.
 
-    `recursion_limit` 이 먼저 걸리면 `GraphRecursionError` 가 나고 그것은 고장으로 뭉개진다.
+    실측값은 아래 `test_상한에_닿으면...` 이 만든다. 처음 고친 값(4배)으로 그 테스트를
+    돌렸더니 240 superstep / 모델 호출 47회 = **5.1** 이 나와 백스톱이 여전히 먼저 걸렸다.
+    추정(3)이 아니라 이 실측에 여유를 얹어야 한다.
     """
-    assert MAX_TURNS * RECURSION_LIMIT_PER_TURN > MAX_TURNS * 3
+    MEASURED_SUPERSTEPS_PER_TURN = 5.1
+
+    assert RECURSION_LIMIT_PER_TURN > MEASURED_SUPERSTEPS_PER_TURN
 
 
 def test_위키_경로도_턴_상한_미들웨어를_만든다():
@@ -57,3 +52,76 @@ def test_상한_도달은_정상종료가_아니라_예외다():
     mw = turn_limit_middleware()
 
     assert getattr(mw, "exit_behavior", None) == "error"
+
+
+# ---------------------------------------------------------------------------
+# 상한 경로를 실제로 태운다. 위의 넷은 "미들웨어가 만들어진다" 까지만 보므로
+# `except ModelCallLimitExceededError` 분기가 한 번도 실행되지 않았다 — 그 분기가 곧
+# 「상한 도달과 고장을 구분한다」는 이 변경의 전부다.
+#
+# 가짜 모델로 태운다. LLM 호출이 없으므로 비용이 0 이고, 실기동 없이 분기를 검증한다.
+# ---------------------------------------------------------------------------
+
+import tempfile  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from langchain_core.callbacks import CallbackManagerForLLMRun  # noqa: E402
+from langchain_core.language_models import BaseChatModel  # noqa: E402
+from langchain_core.messages import AIMessage  # noqa: E402
+from langchain_core.outputs import ChatGeneration, ChatResult  # noqa: E402
+
+from agent_runtime.deep_agents import DeepAgentsRuntime  # noqa: E402
+
+
+class NeverStopsModel(BaseChatModel):
+    """항상 `guide` 를 다시 부르는 모델. 스스로는 절대 끝내지 않는다.
+
+    2026-08-06 실패의 모양이다 — 도구만 부르고 텍스트를 한 자도 내지 않았다(AI 메시지
+    40개가 전부 순수 도구 호출). 그때 상한이 무엇을 하는지가 이 테스트의 대상이다.
+    """
+
+    calls: int = 0
+
+    @property
+    def _llm_type(self) -> str:
+        return "never-stops"
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+    def _generate(self, messages, stop=None,
+                  run_manager: CallbackManagerForLLMRun | None = None,
+                  **kwargs) -> ChatResult:
+        self.calls += 1
+        message = AIMessage(
+            content="",
+            tool_calls=[{"name": "guide", "args": {}, "id": f"call_{self.calls}"}],
+        )
+        return ChatResult(generations=[ChatGeneration(message=message)])
+
+
+class ScopelessFS:
+    """`guide` 가 부르는 표면만 흉내 낸다."""
+
+    async def list_scopes(self):
+        return []
+
+
+async def test_상한에_닿으면_고장이_아니라_턴_상한으로_보고한다():
+    """`GraphRecursionError (마지막 도달 단계: search)` 로 나오던 자리다."""
+    runtime = DeepAgentsRuntime(
+        model="anthropic:claude-sonnet-4-6",
+        credentials={"anthropic": ("test-key", "http://gms.example/anthropic")},
+        chat_model=NeverStopsModel(),
+    )
+    root = Path(tempfile.mkdtemp())
+
+    result = await runtime.arun(
+        "위키를 고쳐라", fs=ScopelessFS(), scope_id="scope-1", root=root,
+        scope_key="ALL", job_id="job-1", timeout=120,
+    )
+
+    assert "턴 상한" in result.error
+    assert "GraphRecursionError" not in result.error
+    # 상한까지 부른 도구 수가 남는다 — 0 이면 상한이 아니라 모델 호출 실패다.
+    assert result.tool_calls.get("guide", 0) > 0
