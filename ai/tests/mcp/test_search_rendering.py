@@ -10,6 +10,7 @@
 """
 
 from wiki_mcp.config import settings
+from wiki_mcp.tools.helpers import MAX_LIST
 from wiki_mcp.tools.search import SearchHandler
 
 SCOPE_ROW = {"id": "scope-1", "scope_key": "D1-D2"}
@@ -23,6 +24,16 @@ class FakeFS:
 
     async def search_chunks(self, scope_id, query, limit, kind_filter=None):
         return self.matches
+
+
+class FakeListFS:
+    """`fs.list_documents` 표면만 흉내 낸다 — `browse`(mode="list") 렌더링 전용."""
+
+    def __init__(self, docs):
+        self.docs = docs
+
+    async def list_documents(self, scope_id):
+        return self.docs
 
 
 async def test_push_search_renders_page_and_breadcrumb_and_deep_link_and_fence():
@@ -88,23 +99,13 @@ async def test_push_search_with_no_matches_reports_the_empty_message():
 # spec: 도구 검토 2026-08-05
 
 
-class ListFS:
-    """`fs.list_documents` 표면만 흉내 낸다."""
-
-    def __init__(self, docs):
-        self.docs = docs
-
-    async def list_documents(self, scope_id, with_content=False):
-        return self.docs
-
-
 def _page(address, title, **extra):
     return {"address": address, "title": title, "kind": "page",
             "category": "경비 정산", **extra}
 
 
 async def test_the_listing_shows_the_one_line_summary():
-    handler = SearchHandler(ListFS([
+    handler = SearchHandler(FakeListFS([
         _page("pages/8300a3625b5f.md", "출장비(여비) 정산 안내",
               summary="교통비 실비 기준, 출장 식비 정액, 법인카드 사용 범위"),
     ]), SCOPE_ROW)
@@ -120,7 +121,7 @@ async def test_the_listing_falls_back_to_the_frontmatter_description():
     """작업 층에 방금 쓴 페이지는 조회 API 가 모른다 — 본문 frontmatter 가 유일한 출처다."""
     content = ("---\ntitle: 연차유급휴가 규정\ndescription: 연간 20일 부여, 경과규정\n"
                "tags: [연차]\ncategory: 휴가 정책\n---\n\n본문.\n")
-    handler = SearchHandler(ListFS([
+    handler = SearchHandler(FakeListFS([
         _page("pages/new.md", "연차유급휴가 규정", content=content),
     ]), SCOPE_ROW)
 
@@ -131,8 +132,29 @@ async def test_the_listing_falls_back_to_the_frontmatter_description():
 
 async def test_a_page_without_any_summary_renders_as_before():
     """요약이 없으면 줄이 늘지 않는다 — 형식을 함부로 바꾸지 않는다."""
-    handler = SearchHandler(ListFS([_page("pages/x.md", "제목만 있는 페이지")]), SCOPE_ROW)
+    handler = SearchHandler(FakeListFS([_page("pages/x.md", "제목만 있는 페이지")]), SCOPE_ROW)
 
     result = await handler.browse("*", None)
 
     assert result.rstrip().endswith("pages/x.md — 제목만 있는 페이지")
+
+
+async def test_browse_notes_the_remainder_when_pages_exceed_max_list():
+    """위키 페이지가 `MAX_LIST` 를 넘으면 `sources` 처럼 "... N건 더" 를 남긴다.
+
+    index 가 사라진 지금 `search(mode="list")` 가 에이전트가 범위 안 내용을 보는 유일한
+    길이다(설계 §과 이 브랜치의 다른 변경 참고). `sources` 는 이미 잘렸다는 사실을 알리는데
+    `pages` 는 알리지 않으면, 위키가 50개를 넘는 범위에서는 "다 보여줬다"는 착각을 준다 —
+    보이는 목록이 완전해 보이지만 조용히 잘려 있다.
+    """
+    docs = [
+        {"address": f"pages/page-{n}.md", "kind": "page",
+         "title": f"문서 {n}", "category": "인사"}
+        for n in range(MAX_LIST + 5)
+    ]
+    handler = SearchHandler(FakeListFS(docs), SCOPE_ROW)
+
+    result = await handler.browse("*", None)
+
+    assert f"... {len(docs) - MAX_LIST}건 더" in result
+    assert f"**위키 ({len(docs)}페이지):**" in result
