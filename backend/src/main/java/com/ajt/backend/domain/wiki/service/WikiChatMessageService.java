@@ -28,6 +28,7 @@ import com.ajt.backend.global.error.BusinessException;
 import com.ajt.backend.global.error.ErrorCode;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,7 +44,7 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p>수정(S15P11B106-176): <b>본문을 밀어 보내지 않는다.</b> 수정 대상 Wiki 본문과 근거 원본문서를
  * 싣던 것을 걷어냈다 — 에이전트가 Wiki 조회 API로 직접 읽는다. 이 서비스가 보내는 것은 대상 ID·지시·
- * 대화 이력과 <b>조회 권한</b>(허가값·범위 버전)뿐이다.
+ * 대화 이력, <b>조회 권한</b>(허가값·범위 버전), 관리자 지시 원본문서 ID뿐이다.
  */
 @Service
 public class WikiChatMessageService {
@@ -52,6 +53,7 @@ public class WikiChatMessageService {
             List.of(AiJobStatus.WAITING, AiJobStatus.PROCESSING);
 
     private final CurrentMemberProvider currentMemberProvider;
+    private final AdminInstructionDocumentService adminInstructionDocumentService;
     private final WikiRepository wikiRepository;
     private final WikiCategoryRepository wikiCategoryRepository;
     private final WikiChatMessageRepository wikiChatMessageRepository;
@@ -66,6 +68,7 @@ public class WikiChatMessageService {
 
     public WikiChatMessageService(
             CurrentMemberProvider currentMemberProvider,
+            AdminInstructionDocumentService adminInstructionDocumentService,
             WikiRepository wikiRepository,
             WikiCategoryRepository wikiCategoryRepository,
             WikiChatMessageRepository wikiChatMessageRepository,
@@ -79,6 +82,7 @@ public class WikiChatMessageService {
             DepartmentScopePolicy departmentScopePolicy
     ) {
         this.currentMemberProvider = currentMemberProvider;
+        this.adminInstructionDocumentService = adminInstructionDocumentService;
         this.wikiRepository = wikiRepository;
         this.wikiCategoryRepository = wikiCategoryRepository;
         this.wikiChatMessageRepository = wikiChatMessageRepository;
@@ -113,8 +117,15 @@ public class WikiChatMessageService {
         String instruction = requireContent(content);
         requireNoUnfinishedJob(wiki.scopeKey());
 
+        long adminInstructionDocumentId = adminInstructionDocumentService.create(
+                wiki.id(), currentMember.memberId(), instruction);
+        // create()는 REQUIRES_NEW라 바깥 영속성 컨텍스트의 wiki에는 커밋된 document_refs가
+        // 보이지 않는다. 응답 누락과 이후 dirty flush의 덮어쓰기를 모두 막도록 같은 ID를
+        // 바깥 관리 엔티티에도 멱등하게 합친다.
+        wiki.addDocumentRefs(List.of(adminInstructionDocumentId));
         List<WikiChatMessage> history = chatHistoryForScope(wiki.scopeKey());
-        WikiEditResponse response = requestEdit(wiki, instruction, history);
+        WikiEditResponse response = requestEdit(wiki, instruction, history, adminInstructionDocumentId);
+        requireAdminInstructionEvidence(response, adminInstructionDocumentId);
 
         WikiChatMessage adminMessage = wikiChatMessageRepository.save(
                 WikiChatMessage.fromAdmin(wiki, currentMember.memberId(), instruction)
@@ -176,7 +187,12 @@ public class WikiChatMessageService {
         }
     }
 
-    private WikiEditResponse requestEdit(Wiki wiki, String instruction, List<WikiChatMessage> history) {
+    private WikiEditResponse requestEdit(
+            Wiki wiki,
+            String instruction,
+            List<WikiChatMessage> history,
+            long adminInstructionDocumentId
+    ) {
         long scopeVersion = wikiScopeRepository.findById(wiki.scopeKey())
                 .orElseThrow(() -> new BusinessException(ErrorCode.WIKI_NOT_FOUND))
                 .scopeVersion();
@@ -188,7 +204,8 @@ public class WikiChatMessageService {
                     instruction,
                     chatHistory(history),
                     capability,
-                    scopeVersion
+                    scopeVersion,
+                    String.valueOf(adminInstructionDocumentId)
             ));
         } catch (AiClientException exception) {
             // AI 서버 미가동/연결 실패·타임아웃은 일시적 이용 불가 → 503. AI가 응답한 처리 실패는 기존 500 유지.
@@ -201,6 +218,15 @@ public class WikiChatMessageService {
         }
     }
 
+    private void requireAdminInstructionEvidence(WikiEditResponse response, long documentId) {
+        String requiredId = String.valueOf(documentId);
+        boolean missing = response.wikiChanges().stream().anyMatch(change ->
+                change.evidence().stream().noneMatch(evidence -> requiredId.equals(evidence.documentId())));
+        if (missing) {
+            throw new BusinessException(ErrorCode.WIKI_EDIT_FAILED);
+        }
+    }
+
     private List<WikiEditRequest.ChatMessage> chatHistory(List<WikiChatMessage> history) {
         return history.stream()
                 .map(message -> new WikiEditRequest.ChatMessage(
@@ -210,6 +236,9 @@ public class WikiChatMessageService {
                 .toList();
     }
 
+    // TODO(팀 협업): 아래 Wiki 상세 조립 로직은 WikiQueryService.toDetail과 사실상 동일하다
+    //  (공용 컴포넌트 추출 여부는 WikiQueryService 쪽 TODO 를 따른다).
+    //  무방향 판정이 두 곳에 있다 — 위 TODO 의 추출 대상.
     private WikiDetailResponse toDetail(Wiki wiki) {
         return new WikiDetailResponse(
                 String.valueOf(wiki.id()),
@@ -218,7 +247,7 @@ public class WikiChatMessageService {
                 category(wiki.wikiCategoryId()),
                 wiki.scopeKey(),
                 evidenceDocumentSummaries(wiki.documentRefs()),
-                relatedWikis(wiki.scopeKey(), wiki.wikiRefs()),
+                relatedWikis(wiki.scopeKey(), wiki.id(), wiki.wikiRefs()),
                 wiki.updatedAt()
         );
     }
@@ -249,16 +278,39 @@ public class WikiChatMessageService {
                 .toList();
     }
 
-    private List<WikiDetailResponse.RelatedWiki> relatedWikis(String scopeKey, List<Long> wikiRefs) {
-        if (wikiRefs.isEmpty()) {
-            return List.of();
+    /**
+     * 관련 Wiki 는 무방향입니다 (FR-WIKI-010). 내 목록에 있는 것과 <b>나를 가리키는 것</b>을
+     * 합쳐 돌려줍니다.
+     *
+     * <p>저장이 양쪽 JSON 을 함께 바꾸므로(DR-003) 원칙적으로는 내 목록만 읽어도 충분합니다.
+     * 역방향까지 읽는 이유는 두 가지입니다 — 반영 경로가 source 에만 쓰던 기간에 쌓인 반쪽
+     * 관계가 보정 전에도 화면에 맞게 보여야 하고, 이후 어떤 경로로 반쪽이 생겨도 화면은
+     * 옳아야 합니다. {@code InternalWikiQueryService#relations} 가 이미 같은 방식입니다.
+     *
+     * <p>순서는 내 목록의 저장 순서 → 나를 가리키는 쪽 id 순이며, 요청마다 달라지면 안 됩니다.
+     */
+    private List<WikiDetailResponse.RelatedWiki> relatedWikis(
+            String scopeKey, long wikiId, List<Long> wikiRefs) {
+        List<Wiki> inScope = wikiRepository.findAllByScopeKey(scopeKey);
+        Map<Long, Wiki> inScopeById = new LinkedHashMap<>();
+        inScope.forEach(candidate -> inScopeById.put(candidate.id(), candidate));
+
+        // 내 목록은 저장된 순서를 지킨다. 화면 순서가 요청마다 흔들리지 않아야 한다.
+        Map<Long, Wiki> relatedById = new LinkedHashMap<>();
+        for (Long refId : wikiRefs) {
+            Wiki related = inScopeById.get(refId);
+            if (related != null) {
+                relatedById.put(refId, related);
+            }
         }
-        Map<Long, Wiki> wikisById = new LinkedHashMap<>();
-        wikiRepository.findAllByScopeKeyAndIdIn(scopeKey, wikiRefs)
-                .forEach(related -> wikisById.put(related.id(), related));
-        return wikiRefs.stream()
-                .map(wikisById::get)
-                .filter(related -> related != null)
+        // 나를 가리키는 쪽은 저장된 순서가 없으므로 id 순으로 고정한다.
+        inScope.stream()
+                .filter(candidate -> candidate.id() != wikiId)
+                .filter(candidate -> candidate.wikiRefs().contains(wikiId))
+                .sorted(Comparator.comparing(Wiki::id))
+                .forEach(candidate -> relatedById.putIfAbsent(candidate.id(), candidate));
+
+        return relatedById.values().stream()
                 .map(related -> new WikiDetailResponse.RelatedWiki(
                         String.valueOf(related.id()),
                         related.title()
