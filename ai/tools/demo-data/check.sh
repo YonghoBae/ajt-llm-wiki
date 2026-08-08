@@ -145,6 +145,38 @@ else
   report "각주가 인용하는 문서가 실재한다" "$(echo "$CITED_MISSING" | sed '/^$/d')"
 fi
 
+# 7. 목차(index.md)의 링크가 실재하는가 (스코프별)
+#    스코프 목차가 같은 스코프의 pages/ 아래에 없는 파일을 가리키는 사고가 있었다
+#    (D1 이 pages/13.md·pages/16.md 를 가리켰는데 실제 파일은 해시 이름이었다).
+#    DB 조회가 필요 없는 순수 파일 검사다.
+INDEX_LINK_MISSING=""
+while IFS= read -r idx; do
+  scope_dir="$(dirname "$idx")"
+  while IFS= read -r link; do
+    [ -z "$link" ] && continue
+    if [ ! -f "$scope_dir/$link" ]; then
+      INDEX_LINK_MISSING="${INDEX_LINK_MISSING}${idx#$FILES/}: $link"$'\n'
+    fi
+  done < <(grep -ohE '\]\(pages/[^)]+\)' "$idx" 2>/dev/null | sed -E 's/^\]\(//; s/\)$//')
+done < <(find "$FILES"/wiki/*/index.md 2>/dev/null)
+report "목차 링크가 실재한다" "$(echo "$INDEX_LINK_MISSING" | sed '/^$/d')"
+
+# 8. 스코프의 index_path 파일이 실재하는가
+#    스코프는 DB 에 있는데 목차 파일이 없는 경우가 있었다 (D3·D4).
+SCOPE_INDEX_RESULT="$(q "SELECT scope_key, index_path FROM wiki_scope")"
+if [[ "$SCOPE_INDEX_RESULT" == QUERY_ERROR:* ]]; then
+  report "스코프의 index_path 파일이 실재한다" "$SCOPE_INDEX_RESULT"
+else
+  SCOPE_INDEX_MISSING=""
+  while IFS=$'\t' read -r scope_key index_path; do
+    [ -z "$scope_key" ] && continue
+    if [ ! -f "$FILES/$index_path" ]; then
+      SCOPE_INDEX_MISSING="${SCOPE_INDEX_MISSING}스코프 ${scope_key} -> 없는 목차 ${index_path}"$'\n'
+    fi
+  done <<< "$SCOPE_INDEX_RESULT"
+  report "스코프의 index_path 파일이 실재한다" "$(echo "$SCOPE_INDEX_MISSING" | sed '/^$/d')"
+fi
+
 # 지표 — 실패 조건이 아니다.
 # 고아 문서는 결함이 아니다: 올리고 아직 변환하지 않은 문서는 정상적으로 고아다.
 # 단, 지표 조회 자체가 실패하면 공란으로 찍지 않고 오류를 드러내며 FAIL 로 잡는다.
@@ -171,7 +203,19 @@ BROKEN_AI_JOB_REFS=$(metric "
   JOIN JSON_TABLE(j.document_ids, '\\\$[*]' COLUMNS (did BIGINT PATH '\\\$')) t
   LEFT JOIN document d ON d.document_id = t.did
   WHERE d.document_id IS NULL")
-echo "-- 지표: 위키 $WIKIS · 문서 $DOCS · 계정 $MEMBERS · 아웃링크 $LINKS · 고아 문서 $ORPHAN_DOCS · 끊긴 ai_job 참조 $BROKEN_AI_JOB_REFS"
+# DB 에 없는 문서의 sources/<id>/ 디렉터리 — 지우고 나서도 다시 생길 수 있어 지표로 지켜본다.
+# 조회 실패는 공란으로 찍지 않고 오류를 드러내며 FAIL 로 잡는다 (다른 지표들과 동일한 원칙).
+DOC_IDS_RESULT="$(q "SELECT document_id FROM document")"
+if [[ "$DOC_IDS_RESULT" == QUERY_ERROR:* ]]; then
+  FAIL=1
+  ORPHAN_SOURCE_DIRS="오류(${DOC_IDS_RESULT#QUERY_ERROR: })"
+else
+  ORPHAN_SOURCE_DIRS=$(comm -23 \
+    <(find "$FILES"/wiki/*/sources/* -maxdepth 0 -type d 2>/dev/null | xargs -n1 basename 2>/dev/null | sort -u) \
+    <(echo "$DOC_IDS_RESULT" | sort -u) \
+    | sed '/^$/d' | wc -l | tr -d ' ')
+fi
+echo "-- 지표: 위키 $WIKIS · 문서 $DOCS · 계정 $MEMBERS · 아웃링크 $LINKS · 고아 문서 $ORPHAN_DOCS · 끊긴 ai_job 참조 $BROKEN_AI_JOB_REFS · 고아 원본문서 디렉터리 $ORPHAN_SOURCE_DIRS"
 
 if [ "$FAIL" -eq 0 ]; then echo "== 통과"; else echo "== 실패"; fi
 exit "$FAIL"
