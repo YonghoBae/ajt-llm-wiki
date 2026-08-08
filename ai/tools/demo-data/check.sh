@@ -13,14 +13,40 @@ FILES="$REPO_ROOT/backend/build/ajt-demo-documents"
 
 FAIL=0
 
+# q() 는 "결과 없음"과 "조회 실패"를 구분해서 알려야 한다.
+# 명령 치환( $(q "...") ) 안에서 죽으면 그 실패는 set -o pipefail 로도 상위에 전파되지
+# 않으므로, stderr 를 버리지 않고 직접 검사해 실패를 문자열 마커(QUERY_ERROR:)로 실어
+# 돌려준다. "Using a password" 경고만 걸러내고 그 외 stderr 는 오류로 취급한다.
 q() {
-  docker exec "$CONTAINER" bash -c \
-    "mysql --default-character-set=utf8mb4 -uroot -p\$MYSQL_ROOT_PASSWORD -N -D $DB -e \"$1\"" \
-    2>/dev/null
+  local sql="$1" out err rc
+  local errfile
+  errfile="$(mktemp)"
+  out="$(docker exec "$CONTAINER" bash -c \
+    "mysql --default-character-set=utf8mb4 -uroot -p\$MYSQL_ROOT_PASSWORD -N -D $DB -e \"$sql\"" \
+    2>"$errfile")"
+  rc=$?
+  err="$(grep -v 'Using a password' "$errfile")"
+  rm -f "$errfile"
+  if [ "$rc" -ne 0 ] || [ -n "$err" ]; then
+    echo "QUERY_ERROR: ${err:-mysql exited with status $rc}"
+    return 1
+  fi
+  echo "$out"
+}
+
+# SQL 문자열 리터럴에 넣기 전에 작은따옴표를 이스케이프한다 (표준 SQL: ' -> '').
+# 안 하면 파일명에 작은따옴표가 들어갈 때 문법이 깨지고, q() 의 오류 감지가 없던
+# 시절엔 그 깨짐이 "결과 없음 = OK" 로 조용히 묻혔다.
+sql_escape() {
+  printf '%s' "${1//\'/\'\'}"
 }
 
 report() {  # report <제목> <결과>
-  if [ -z "$2" ]; then
+  if [[ "$2" == QUERY_ERROR:* ]]; then
+    echo "  ERR  $1"
+    echo "${2#QUERY_ERROR: }" | sed 's/^/         /'
+    FAIL=1
+  elif [ -z "$2" ]; then
     echo "  OK   $1"
   else
     echo "  FAIL $1"
@@ -67,31 +93,60 @@ report "근거 없는 위키가 없다" "$(q "
 
 # 5. DB 에 행이 없는 고아 페이지 파일
 ORPHAN_PAGES=""
+ORPHAN_ERRORS=""
 while IFS= read -r f; do
   rel="${f#$FILES/}"
-  hit="$(q "SELECT 1 FROM wiki WHERE wiki_path = '$rel' LIMIT 1")"
-  [ -z "$hit" ] && ORPHAN_PAGES="${ORPHAN_PAGES}${rel}"$'\n'
+  hit="$(q "SELECT 1 FROM wiki WHERE wiki_path = '$(sql_escape "$rel")' LIMIT 1")"
+  if [[ "$hit" == QUERY_ERROR:* ]]; then
+    ORPHAN_ERRORS="${ORPHAN_ERRORS}${rel}: ${hit#QUERY_ERROR: }"$'\n'
+  elif [ -z "$hit" ]; then
+    ORPHAN_PAGES="${ORPHAN_PAGES}${rel}"$'\n'
+  fi
 done < <(find "$FILES" -path '*/pages/*.md' 2>/dev/null)
-report "고아 페이지 파일이 없다" "$(echo "$ORPHAN_PAGES" | sed '/^$/d')"
+if [ -n "$(echo "$ORPHAN_ERRORS" | sed '/^$/d')" ]; then
+  report "고아 페이지 파일이 없다" "QUERY_ERROR: $(echo "$ORPHAN_ERRORS" | sed '/^$/d')"
+else
+  report "고아 페이지 파일이 없다" "$(echo "$ORPHAN_PAGES" | sed '/^$/d')"
+fi
 
 # 6. 각주가 인용하는 문서가 실재하는가
 #    각주는 문서를 ID 가 아니라 파일명으로 인용한다. 중복 사본을 지울 때 그 파일명이
 #    남은 문서에 하나도 없게 되면 근거가 끊긴다 — 이 검사가 그것을 잡는다.
 CITED_MISSING=""
+CITED_ERRORS=""
 while IFS= read -r name; do
   [ -z "$name" ] && continue
-  hit="$(q "SELECT 1 FROM document WHERE original_file_name = '$name' LIMIT 1")"
-  [ -z "$hit" ] && CITED_MISSING="${CITED_MISSING}${name}"$'\n'
+  hit="$(q "SELECT 1 FROM document WHERE original_file_name = '$(sql_escape "$name")' LIMIT 1")"
+  if [[ "$hit" == QUERY_ERROR:* ]]; then
+    CITED_ERRORS="${CITED_ERRORS}${name}: ${hit#QUERY_ERROR: }"$'\n'
+  elif [ -z "$hit" ]; then
+    CITED_MISSING="${CITED_MISSING}${name}"$'\n'
+  fi
 done < <(grep -rhoE '^\[\^[^]]+\]: [^,]+' "$FILES"/wiki/*/pages/*.md 2>/dev/null \
          | sed -E 's/^\[\^[^]]+\]: //' | sort -u)
-report "각주가 인용하는 문서가 실재한다" "$(echo "$CITED_MISSING" | sed '/^$/d')"
+if [ -n "$(echo "$CITED_ERRORS" | sed '/^$/d')" ]; then
+  report "각주가 인용하는 문서가 실재한다" "QUERY_ERROR: $(echo "$CITED_ERRORS" | sed '/^$/d')"
+else
+  report "각주가 인용하는 문서가 실재한다" "$(echo "$CITED_MISSING" | sed '/^$/d')"
+fi
 
 # 지표 — 실패 조건이 아니다.
 # 고아 문서는 결함이 아니다: 올리고 아직 변환하지 않은 문서는 정상적으로 고아다.
-WIKIS=$(q "SELECT COUNT(*) FROM wiki")
-DOCS=$(q "SELECT COUNT(*) FROM document")
-MEMBERS=$(q "SELECT COUNT(*) FROM member")
-ORPHAN_DOCS=$(q "SELECT COUNT(*) FROM document WHERE JSON_LENGTH(document_wiki_refs) = 0")
+# 단, 지표 조회 자체가 실패하면 공란으로 찍지 않고 오류를 드러내며 FAIL 로 잡는다.
+metric() {  # metric <query>
+  local val
+  val="$(q "$1")"
+  if [[ "$val" == QUERY_ERROR:* ]]; then
+    FAIL=1
+    echo "오류(${val#QUERY_ERROR: })"
+  else
+    echo "$val"
+  fi
+}
+WIKIS=$(metric "SELECT COUNT(*) FROM wiki")
+DOCS=$(metric "SELECT COUNT(*) FROM document")
+MEMBERS=$(metric "SELECT COUNT(*) FROM member")
+ORPHAN_DOCS=$(metric "SELECT COUNT(*) FROM document WHERE JSON_LENGTH(document_wiki_refs) = 0")
 LINKS=$(grep -rhoE '\]\(pages/[^)]+\)' "$FILES"/wiki/*/pages/*.md 2>/dev/null | wc -l | tr -d ' ')
 echo "-- 지표: 위키 $WIKIS · 문서 $DOCS · 계정 $MEMBERS · 아웃링크 $LINKS · 고아 문서 $ORPHAN_DOCS"
 
