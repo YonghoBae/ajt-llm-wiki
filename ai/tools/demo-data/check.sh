@@ -47,11 +47,16 @@ report "문서와 위키의 참조가 양방향으로 맞는다" "$(q "
   JOIN wiki w ON w.wiki_id = j.wid
   WHERE NOT JSON_CONTAINS(w.document_refs, CAST(d.document_id AS JSON))")"
 
-# 3. 중복 업로드 — 같은 스코프에 같은 파일명이 둘 이상
+# 3. 중복 업로드 — 같은 스코프에 같은 파일명·같은 크기가 둘 이상
+#    file_size 를 묶음 조건에 넣는 이유: 같은 파일명이어도 내용이 다르면 다른 문서다.
+#    03-service-rules-amendment.md 는 sources/(간이판, 1033B)와 sources-realistic/(상세판,
+#    3440B) 두 판본이 각각 업로드된 것이고, 위키 5의 각주가 양쪽에서 서로 다른 인용문을
+#    끌어왔다. file_size 없이 파일명만으로 묶으면 이 둘을 중복으로 오판해 하나를 지우게
+#    되고, 그러면 남은 판본에 없는 인용문의 각주 근거가 끊긴다.
 report "중복 업로드가 없다" "$(q "
-  SELECT CONCAT(scope_key, ' ', original_file_name, ' x', COUNT(*), ' (', GROUP_CONCAT(document_id ORDER BY document_id), ')')
+  SELECT CONCAT(scope_key, ' ', original_file_name, ' (', file_size, 'B) x', COUNT(*), ' (', GROUP_CONCAT(document_id ORDER BY document_id), ')')
   FROM document
-  GROUP BY scope_key, original_file_name
+  GROUP BY scope_key, original_file_name, file_size
   HAVING COUNT(*) > 1")"
 
 # 4. 근거 문서가 없는 위키
