@@ -26,9 +26,10 @@
 | --- | --- |
 | `ai/tools/demo-data/README.md` | 이 도구가 무엇이고 어떤 순서로 쓰는지 |
 | `ai/tools/demo-data/clone.sh` | `ajt` → `ajt_demo`, 파일 루트 복제 (멱등) |
-| `ai/tools/demo-data/check.sh` | 정합성 점검 6종. 문제가 있으면 종료코드 1 |
+| `ai/tools/demo-data/check.sh` | 정합성 점검 7종 + 지표 6개. 문제가 있으면 종료코드 1 |
 | `ai/tools/demo-data/cleanup.sh` | QA 잔재를 DB 와 파일에서 함께 제거 |
-| `ai/tools/demo-data/org.sql` | 조직 재구성 (부서·계정) |
+| `ai/tools/demo-data/org.sql` | 조직 재구성 SQL (부서·계정) |
+| `ai/tools/demo-data/org.sh` | `org.sql` 적용 래퍼 — 대상 DB 가드와 실패 판정 |
 
 `cleanup` 을 SQL 파일로 나누지 않고 `.sh` 하나로 둔 이유는, 지울 문서 ID 를 **먼저 조회해서** DB 행과 소스 디렉터리를 같은 목록으로 지워야 하기 때문이다. SQL 만으로는 파일을 못 지운다.
 
@@ -67,7 +68,9 @@
 
 위키 14·15 는 참조하는 곳이 없다(`answer_source`·`wiki_chat_message`·`wiki_search_chunk`·다른 위키의 `wiki_refs` 모두 0건).
 
-**정제 후 예상치**: 위키 16, 문서 23, 계정 16.
+**정제 후 예상치**: 위키 16, 문서 21, 계정 16.
+
+문서 21 = 53 − 고아 26 − 관리자 지시 4 − 중복 사본 2(25·32).
 
 ---
 
@@ -84,52 +87,29 @@
 
 Run:
 ```bash
-docker exec ajt-mysql bash -c 'mysql --default-character-set=utf8mb4 -uroot -p$MYSQL_ROOT_PASSWORD -D ajt -e "SELECT (SELECT COUNT(*) FROM wiki) wiki, (SELECT COUNT(*) FROM document) doc, (SELECT COUNT(*) FROM member) member"'
+docker exec ajt-mysql bash -c 'mysql --default-character-set=utf8mb4 -uroot -p$MYSQL_ROOT_PASSWORD -D ajt -e "SELECT (SELECT COUNT(*) FROM wiki) AS wiki, (SELECT COUNT(*) FROM document) AS doc, (SELECT COUNT(*) FROM member) AS mem"'
 ```
 
-Expected: `wiki 18`, `doc 53`, `member 13`. 다르면 원본이 이미 바뀐 것이므로 **진행하지 말고 보고한다** — 이 계획의 ID 목록이 더는 맞지 않는다.
+Expected: `wiki 18`, `doc 53`, `mem 13`. 다르면 원본이 이미 바뀐 것이므로 **진행하지 말고 보고한다** — 이 계획의 ID 목록이 더는 맞지 않는다.
+
+별칭에 `AS` 를 붙이고 `member` 를 피한 이유: MySQL 8.0.17 부터 `MEMBER` 가 예약어라(`MEMBER OF`) 맨 별칭으로 쓰면 문법 오류가 난다.
 
 - [ ] **Step 2: `clone.sh` 를 작성한다**
 
-```bash
-#!/usr/bin/env bash
-# 로컬 ajt(DB)와 build/ajt-documents(파일)를 시연용 복제본으로 만든다.
-# 원본은 읽기만 한다. 다시 실행하면 복제본을 버리고 처음부터 만든다.
-#   ./tools/demo-data/clone.sh
-set -euo pipefail
+> ⚠️ **정본은 `ai/tools/demo-data/clone.sh` 다.** 아래는 작성 당시 초안이며, 리뷰로 추가된
+> 안전장치가 빠져 있다. **그대로 복사해 실행하지 않는다** — 대상 DB 가드가 없어
+> `DST_DB=ajt` 로 잘못 실행하면 원본을 지운다.
 
-CONTAINER="${MYSQL_CONTAINER:-ajt-mysql}"
-SRC_DB="${SRC_DB:-ajt}"
-DST_DB="${DST_DB:-ajt_demo}"
+| 항목 | 이 초안 | 실제 `clone.sh` |
+| --- | --- | --- |
+| `DST_DB` 가드 | 없음 | `ajt`·`ajt_prod`·`$SRC_DB` 와 같으면 중단 |
+| `DST_FILES` 가드 | 없음 | 원본 파일 루트와 경로가 같으면 중단 |
+| `DROP`/`CREATE DATABASE` | `--default-character-set` 없음 (한글 깨짐 위험) | 두 호출 모두 명시 |
+| DB 복제 실패 판정 | `... \| grep -v ... \|\| true` 로 종료코드를 삼킴 | `set +e` 로 끄고 `PIPESTATUS[0]`(실제 `docker exec` 종료코드)을 직접 읽어 판정 |
 
-DEMO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$DEMO_DIR/../../.." && pwd)"
-SRC_FILES="$REPO_ROOT/backend/build/ajt-documents"
-DST_FILES="$REPO_ROOT/backend/build/ajt-demo-documents"
-
-if [ ! -d "$SRC_FILES" ]; then
-  echo "원본 파일 루트가 없다: $SRC_FILES" >&2
-  exit 1
-fi
-
-echo "== DB 복제: $SRC_DB -> $DST_DB"
-docker exec "$CONTAINER" bash -c "
-  set -e
-  mysql -uroot -p\$MYSQL_ROOT_PASSWORD -e 'DROP DATABASE IF EXISTS \`$DST_DB\`'
-  mysql -uroot -p\$MYSQL_ROOT_PASSWORD -e 'CREATE DATABASE \`$DST_DB\` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci'
-  mysqldump --default-character-set=utf8mb4 --single-transaction --routines --triggers \
-    -uroot -p\$MYSQL_ROOT_PASSWORD '$SRC_DB' \
-    | mysql --default-character-set=utf8mb4 -uroot -p\$MYSQL_ROOT_PASSWORD '$DST_DB'
-" 2>&1 | grep -v 'Using a password' || true
-
-echo "== 파일 복제: $SRC_FILES -> $DST_FILES"
-rm -rf "$DST_FILES"
-cp -a "$SRC_FILES" "$DST_FILES"
-
-echo "== 완료"
-echo "  DB   : $DST_DB"
-echo "  파일 : $DST_FILES"
-```
+핵심 로직(스키마 생성 → `mysqldump \| mysql` 파이프 → 파일 트리 `cp -a`)은 초안과 실제가 같다.
+차이는 전부 "잘못된 DB 를 대상으로 돌렸을 때 멈추는가"와 "복제가 실제로 성공했는가"를 판정하는
+안전장치다.
 
 - [ ] **Step 3: 실행 권한을 주고 돌린다**
 
@@ -144,7 +124,7 @@ Expected: `== 완료` 까지 오류 없이 출력.
 
 Run:
 ```bash
-docker exec ajt-mysql bash -c 'mysql --default-character-set=utf8mb4 -uroot -p$MYSQL_ROOT_PASSWORD -D ajt_demo -e "SELECT (SELECT COUNT(*) FROM wiki) wiki, (SELECT COUNT(*) FROM document) doc, (SELECT COUNT(*) FROM member) member"'
+docker exec ajt-mysql bash -c 'mysql --default-character-set=utf8mb4 -uroot -p$MYSQL_ROOT_PASSWORD -D ajt_demo -e "SELECT (SELECT COUNT(*) FROM wiki) AS wiki, (SELECT COUNT(*) FROM document) AS doc, (SELECT COUNT(*) FROM member) AS mem"'
 diff -r backend/build/ajt-documents backend/build/ajt-demo-documents && echo "파일 동일"
 ```
 
@@ -178,7 +158,7 @@ cd ai
 ./tools/demo-data/check.sh     # 잔재가 검출된다 (정상)
 ./tools/demo-data/cleanup.sh   # QA 잔재 제거
 ./tools/demo-data/check.sh     # 통과
-docker exec -i ajt-mysql bash -c 'mysql --default-character-set=utf8mb4 -uroot -p$MYSQL_ROOT_PASSWORD ajt_demo' < tools/demo-data/org.sql
+./tools/demo-data/org.sh       # 조직 재구성
 ./tools/demo-data/check.sh     # 통과
 ```
 
@@ -227,102 +207,26 @@ git commit -m "chore(ai): 시연 데이터 복제 스크립트를 추가한다
 
 - [ ] **Step 1: `check.sh` 를 작성한다**
 
-```bash
-#!/usr/bin/env bash
-# 시연 데이터의 정합성을 점검한다. 문제가 있으면 종료코드 1.
-# 검사 항목은 모두 prod·로컬에서 실제로 발견된 사고에서 나왔다.
-#   ./tools/demo-data/check.sh
-set -uo pipefail
+> ⚠️ **정본은 `ai/tools/demo-data/check.sh` 다.** 아래는 작성 당시 초안이고, 리뷰에서 여러
+> 결함이 드러났다. **그대로 복사해 실행하지 않는다** — 조회가 실패해도 "결과 없음 = 통과"로
+> 오판할 수 있다.
 
-CONTAINER="${MYSQL_CONTAINER:-ajt-mysql}"
-DB="${DST_DB:-ajt_demo}"
+초안은 검사 4종(위키→문서·양방향 일치·중복 업로드·근거 없는 위키)에 고아 페이지 파일·
+각주 인용처 검사를 더한 6종이었다. 실제 `check.sh` 는 **검사 7종 + 지표 6개**다.
 
-DEMO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$DEMO_DIR/../../.." && pwd)"
-FILES="$REPO_ROOT/backend/build/ajt-demo-documents"
+| 항목 | 이 초안 | 실제 `check.sh` |
+| --- | --- | --- |
+| `q()` 오류 처리 | `2>/dev/null` 로 stderr 를 버림 — SQL 이 깨져도 "결과 없음"으로 통과 | stderr 를 파일로 받아 `Using a password` 경고만 걸러내고, 나머지는 `QUERY_ERROR:` 마커로 실어 호출부가 `report`/`metric` 에서 FAIL 처리 |
+| SQL 문자열 이스케이프 | 없음 — `wiki_path`·`original_file_name` 값에 작은따옴표가 있으면 SQL 이 깨짐 | `sql_escape()` 로 `'` → `''` 처리 후 삽입 |
+| 검사 3 (중복 업로드) | 파일명만 묶음 — 크기가 다른 두 판본을 오검출 | `file_size` 까지 묶음 조건에 넣음 (`03-service-rules-amendment.md` 의 1033B/3440B 두 판본을 구분) |
+| 검사 순서·개수 | 4종 + 고아 페이지 파일 + 각주 인용처 = 6종 | 위키→문서, **양방향 일치 두 방향**(문서→위키 정참조 + `LEFT JOIN` 으로 위키가 이미 삭제된 역방향 dangling까지), 중복 업로드, 근거 없는 위키, 고아 페이지 파일, 각주 인용처 = **7종** |
+| 파일 루트 가드 | 없음 | `$FILES` 디렉터리가 없으면 즉시 종료 |
+| 지표 | 위키·문서·계정·아웃링크·고아 문서 5개 | 위 5개 + `ai_job.document_ids` 가 이미 삭제된 문서를 가리키는 **끊긴 ai_job 참조** 건수. 지표 조회 자체가 실패하면 공란이 아니라 `오류(...)` 를 찍고 FAIL 로 잡음 |
 
-FAIL=0
-
-q() {
-  docker exec "$CONTAINER" bash -c \
-    "mysql --default-character-set=utf8mb4 -uroot -p\$MYSQL_ROOT_PASSWORD -N -D $DB -e \"$1\"" \
-    2>/dev/null
-}
-
-report() {  # report <제목> <결과>
-  if [ -z "$2" ]; then
-    echo "  OK   $1"
-  else
-    echo "  FAIL $1"
-    echo "$2" | sed 's/^/         /'
-    FAIL=1
-  fi
-}
-
-echo "== 정합성 점검 ($DB)"
-
-# 1. 위키가 가리키는 문서가 실재하는가
-report "위키가 가리키는 문서가 실재한다" "$(q "
-  SELECT CONCAT('위키 ', w.wiki_id, ' -> 없는 문서 ', j.did)
-  FROM wiki w
-  JOIN JSON_TABLE(w.document_refs, '\\\$[*]' COLUMNS (did BIGINT PATH '\\\$')) j
-  LEFT JOIN document d ON d.document_id = j.did
-  WHERE d.document_id IS NULL")"
-
-# 2. 양방향 일치 — 문서가 가리키는 위키도 그 문서를 가리켜야 한다
-report "문서와 위키의 참조가 양방향으로 맞는다" "$(q "
-  SELECT CONCAT('문서 ', d.document_id, ' -> 위키 ', j.wid, ' (위키 쪽에 역참조 없음)')
-  FROM document d
-  JOIN JSON_TABLE(d.document_wiki_refs, '\\\$[*]' COLUMNS (wid BIGINT PATH '\\\$')) j
-  JOIN wiki w ON w.wiki_id = j.wid
-  WHERE NOT JSON_CONTAINS(w.document_refs, CAST(d.document_id AS JSON))")"
-
-# 3. 중복 업로드 — 같은 스코프에 같은 파일명이 둘 이상
-report "중복 업로드가 없다" "$(q "
-  SELECT CONCAT(scope_key, ' ', original_file_name, ' x', COUNT(*), ' (', GROUP_CONCAT(document_id ORDER BY document_id), ')')
-  FROM document
-  GROUP BY scope_key, original_file_name
-  HAVING COUNT(*) > 1")"
-
-# 4. 근거 문서가 없는 위키
-report "근거 없는 위키가 없다" "$(q "
-  SELECT CONCAT('위키 ', wiki_id, ' ', title)
-  FROM wiki
-  WHERE JSON_LENGTH(document_refs) = 0")"
-
-# 5. DB 에 행이 없는 고아 페이지 파일
-ORPHAN_PAGES=""
-while IFS= read -r f; do
-  rel="${f#$FILES/}"
-  hit="$(q "SELECT 1 FROM wiki WHERE wiki_path = '$rel' LIMIT 1")"
-  [ -z "$hit" ] && ORPHAN_PAGES="${ORPHAN_PAGES}${rel}"$'\n'
-done < <(find "$FILES" -path '*/pages/*.md' 2>/dev/null)
-report "고아 페이지 파일이 없다" "$(echo "$ORPHAN_PAGES" | sed '/^$/d')"
-
-# 6. 각주가 인용하는 문서가 실재하는가
-#    각주는 문서를 ID 가 아니라 파일명으로 인용한다. 중복 사본을 지울 때 그 파일명이
-#    남은 문서에 하나도 없게 되면 근거가 끊긴다 — 이 검사가 그것을 잡는다.
-CITED_MISSING=""
-while IFS= read -r name; do
-  [ -z "$name" ] && continue
-  hit="$(q "SELECT 1 FROM document WHERE original_file_name = '$name' LIMIT 1")"
-  [ -z "$hit" ] && CITED_MISSING="${CITED_MISSING}${name}"$'\n'
-done < <(grep -rhoE '^\[\^[^]]+\]: [^,]+' "$FILES"/wiki/*/pages/*.md 2>/dev/null \
-         | sed -E 's/^\[\^[^]]+\]: //' | sort -u)
-report "각주가 인용하는 문서가 실재한다" "$(echo "$CITED_MISSING" | sed '/^$/d')"
-
-# 지표 — 실패 조건이 아니다.
-# 고아 문서는 결함이 아니다: 올리고 아직 변환하지 않은 문서는 정상적으로 고아다.
-WIKIS=$(q "SELECT COUNT(*) FROM wiki")
-DOCS=$(q "SELECT COUNT(*) FROM document")
-MEMBERS=$(q "SELECT COUNT(*) FROM member")
-ORPHAN_DOCS=$(q "SELECT COUNT(*) FROM document WHERE JSON_LENGTH(document_wiki_refs) = 0")
-LINKS=$(grep -rhoE '\]\(pages/[^)]+\)' "$FILES"/wiki/*/pages/*.md 2>/dev/null | wc -l | tr -d ' ')
-echo "-- 지표: 위키 $WIKIS · 문서 $DOCS · 계정 $MEMBERS · 아웃링크 $LINKS · 고아 문서 $ORPHAN_DOCS"
-
-if [ "$FAIL" -eq 0 ]; then echo "== 통과"; else echo "== 실패"; fi
-exit "$FAIL"
-```
+역방향 dangling 검사가 필요한 이유: 문서→위키 참조를 검사할 때 `INNER JOIN wiki` 만 쓰면
+Task 3(`cleanup.sh`)이 위키 14·15 를 지운 뒤 그 참조를 가리키던 문서 행이 있어도 조인에서
+행 자체가 사라져 검출되지 않는다. `LEFT JOIN` 으로 봐야 "문서가 가리키는 위키가 실재한다"를
+검증할 수 있다.
 
 - [ ] **Step 2: 실행 권한을 주고 돌린다 — 지금은 실패해야 한다**
 
@@ -332,12 +236,12 @@ cd ai && chmod +x tools/demo-data/check.sh && ./tools/demo-data/check.sh; echo "
 ```
 
 Expected: 종료코드 1. 아래가 검출된다.
-- `FAIL 중복 업로드가 없다` — 9종 (`01-service-rules-v1.docx x7` 등)
+- `FAIL 중복 업로드가 없다` — `01-service-rules-v1.docx (37755B) x7` 등. `03-service-rules-amendment.md` 는 크기가 다른 두 판본이 섞여 있어 `1033B x3 (6,14,15)` 한 묶음으로만 나온다 — `3440B` 는 42 한 건뿐이라 중복으로 세어지지 않는다
 - `FAIL 근거 없는 위키가 없다` — 위키 14 `[샘플] 취업규칙 위키`, 위키 15 `[샘플] 복지제도 위키`
 - `FAIL 고아 페이지 파일이 없다` — `wiki/ALL/pages/1.md`·`2.md`·`6.md`·`7.md`
 - 지표: `위키 18 · 문서 53 · 계정 13 · 고아 문서 26`
 
-검사 1·2·6 은 통과해야 한다 — 로컬은 양방향이 이미 맞고, 각주가 인용하는 18종 파일명도 모두 실재한다. 여기서 실패하면 원본이 이 계획 작성 시점과 다른 것이므로 보고한다.
+검사 1(위키→문서)·2(양방향 정참조)·3(문서→위키 역방향)·7(각주 인용처)은 통과해야 한다 — 로컬은 양방향이 이미 맞고, 각주가 인용하는 18종 파일명도 모두 실재한다. 여기서 실패하면 원본이 이 계획 작성 시점과 다른 것이므로 보고한다.
 
 아무것도 검출되지 않으면 `JSON_TABLE` 경로 이스케이프(`\\\$`)를 의심한다 — bash 와 `docker exec` 를 거치며 `$` 가 두 번 소비된다.
 
@@ -352,7 +256,7 @@ git commit -m "chore(ai): 시연 데이터 정합성 점검 스크립트를 추�
 검사 항목은 모두 prod 과 로컬에서 실제로 발견된 사고에서 나왔다.
 
 각주는 문서를 ID 가 아니라 파일명으로 인용하므로, 중복 사본을 지울 때 그 파일명이
-하나도 안 남으면 근거가 끊긴다. 검사 6이 그것을 잡는다.
+하나도 안 남으면 근거가 끊긴다. 검사 7이 그것을 잡는다.
 
 고아 문서는 결함이 아니라 지표로 둔다 — 올리고 아직 변환하지 않은 문서는
 정상적으로 참조가 비어 있다."
@@ -368,103 +272,33 @@ git commit -m "chore(ai): 시연 데이터 정합성 점검 스크립트를 추�
 
 **Interfaces:**
 - Consumes: Task 1 의 `ajt_demo`, Task 2 의 `check.sh`
-- Produces: Task 2 의 검사 6종을 통과하는 `ajt_demo` (위키 16 · 문서 23)
+- Produces: Task 2 의 검사 7종을 통과하는 `ajt_demo` (위키 16 · 문서 21)
 
-**각주 안전성은 확인했다.** 각주가 인용하는 파일명 18종은 정제 후에도 모두 남는다. 중복 그룹마다 위키가 쓰는 사본이 살아남고, `01-training.md` 는 `ALL` 사본이 지워져도 `D1` 사본이 남는다(스코프가 달라 중복이 아니다). 검사 6이 이를 자동으로 확인한다.
+**각주 안전성은 확인했다.** 각주가 인용하는 파일명 18종은 정제 후에도 모두 남는다. 중복 그룹마다 위키가 쓰는 사본이 살아남고, `01-training.md` 는 `ALL` 사본이 지워져도 `D1` 사본이 남는다(스코프가 달라 중복이 아니다). 검사 7이 이를 자동으로 확인한다.
 
 제거 대상은 이 문서 위쪽 「조사로 확정된 제거 대상」 절에 있다. 스크립트는 ID 를 하드코딩하지 않고 **조회로 찾는다** — 고아 문서는 `document_wiki_refs` 가 비었다는 성질로 정의되므로, 목록을 박아두면 데이터가 조금만 달라져도 어긋난다. 대신 개수를 검증해 예상과 다르면 멈춘다.
 
 - [ ] **Step 1: `cleanup.sh` 를 작성한다**
 
-```bash
-#!/usr/bin/env bash
-# QA 잔재를 DB 와 파일에서 함께 제거한다. 한쪽만 지우면 고아가 생기므로 한 단위로 묶는다.
-#   ./tools/demo-data/cleanup.sh
-set -euo pipefail
+> ⚠️ **정본은 `ai/tools/demo-data/cleanup.sh` 다.** 아래는 작성 당시 초안이며, 리뷰로 고친
+> 실패 판정 결함이 반영돼 있지 않다. **그대로 복사해 실행하지 않는다** — `run()` 이 실패를
+> 삼켜서 SQL 이 중간에 깨져도 스크립트가 `== 완료` 를 찍고 넘어갈 수 있다.
 
-CONTAINER="${MYSQL_CONTAINER:-ajt-mysql}"
-DB="${DST_DB:-ajt_demo}"
+8단계 구성(대상 조회 → 샘플 위키 제거 → 위키 참조 정리 → 문서 행 제거 → 중복 사본 통합 →
+문서 소스 파일 제거 → 페이지 파일 제거 → 목차 정리)과 각 단계가 지우는 ID 는 초안과 실제가
+같다. 달라진 것은 **오류를 조용히 삼키던 지점들**이다.
 
-DEMO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$DEMO_DIR/../../.." && pwd)"
-FILES="$REPO_ROOT/backend/build/ajt-demo-documents"
+| 항목 | 이 초안 | 실제 `cleanup.sh` |
+| --- | --- | --- |
+| `q()` (조회) | `2>/dev/null` 로 stderr 를 버림 | `check.sh` 와 같은 `QUERY_ERROR:` 마커 방식. 지금은 `ORPHAN_N -ne 26` 가드에 우연히 걸려 안전하지만, 다른 곳에 재사용하면 조회 실패가 "빈 결과"로 묻힌다 |
+| `run()` (DDL/DML 실행) | `... \| grep -v ... \|\| true` 로 종료코드를 완전히 버림 — SQL 이 실패해도 다음 단계로 진행 | `docker exec` 종료코드를 `if out="$(...)"` 로 캡처해 실패 시 `SQL 실행 실패 (종료 코드 $rc): $sql` 를 찍고 즉시 `exit` |
+| 소스 디렉터리 삭제(6단계) | `find ... -exec rm -rf {} + 2>/dev/null \|\| true` — `rm -rf` 가 권한 등으로 실패해도 무시 | 각 디렉터리를 개별적으로 `rm -rf` 하고 실패를 `RM_FAIL` 로 집계, 1건이라도 있으면 `문서 소스 삭제 실패 N건 — 고아 파일이 남았을 수 있다` 로 종료 |
+| DB 가드 | `ajt`·`ajt_prod` 만 확인 | `$SRC_DB` (기본 `ajt`)와 같은 경우까지 확인 |
 
-if [ "$DB" = "ajt" ] || [ "$DB" = "ajt_prod" ]; then
-  echo "원본 DB 에는 실행하지 않는다: $DB" >&2
-  exit 1
-fi
-if [ ! -d "$FILES" ]; then
-  echo "복제본이 없다. 먼저 clone.sh 를 돌린다: $FILES" >&2
-  exit 1
-fi
-
-q() {
-  docker exec "$CONTAINER" bash -c \
-    "mysql --default-character-set=utf8mb4 -uroot -p\$MYSQL_ROOT_PASSWORD -N -D $DB -e \"$1\"" \
-    2>/dev/null
-}
-run() {
-  docker exec "$CONTAINER" bash -c \
-    "mysql --default-character-set=utf8mb4 -uroot -p\$MYSQL_ROOT_PASSWORD -D $DB -e \"$1\"" \
-    2>&1 | grep -v 'Using a password' || true
-}
-
-# --- 1) 지울 문서 ID 를 먼저 모은다 (DB 를 지우기 전에 파일 경로가 필요하다) ---
-ORPHAN_IDS="$(q "SELECT document_id FROM document WHERE JSON_LENGTH(document_wiki_refs) = 0 ORDER BY document_id")"
-ORPHAN_N="$(echo "$ORPHAN_IDS" | sed '/^$/d' | wc -l | tr -d ' ')"
-ADMIN_IDS="49 56 60 62"
-
-echo "== 제거 대상"
-echo "  고아 문서 ${ORPHAN_N}건: $(echo $ORPHAN_IDS | tr '\n' ' ')"
-echo "  인용 없는 관리자 지시: $ADMIN_IDS"
-
-if [ "$ORPHAN_N" -ne 26 ]; then
-  echo "고아 문서가 예상(26건)과 다르다: ${ORPHAN_N}건. 계획의 전제가 깨졌으므로 멈춘다." >&2
-  exit 1
-fi
-
-# --- 2) 샘플 위키 2건 ---
-echo "== 샘플 위키 제거 (14, 15)"
-run "DELETE FROM wiki_search_chunk WHERE wiki_id IN (14, 15);"
-run "DELETE FROM wiki WHERE wiki_id IN (14, 15);"
-
-# --- 3) 관리자 지시를 가리키는 위키 참조를 먼저 뺀다 ---
-echo "== 위키 document_refs 정리 (11, 20, 24)"
-run "UPDATE wiki SET document_refs = JSON_ARRAY(36)         WHERE wiki_id = 11;"
-run "UPDATE wiki SET document_refs = JSON_ARRAY(48, 57, 63) WHERE wiki_id = 20;"
-run "UPDATE wiki SET document_refs = JSON_ARRAY(55)         WHERE wiki_id = 24;"
-
-# --- 4) 문서 행 제거 (고아 + 관리자 지시) ---
-echo "== 문서 행 제거"
-run "DELETE FROM document WHERE JSON_LENGTH(document_wiki_refs) = 0;"
-run "DELETE FROM document WHERE document_id IN (49, 56, 60, 62);"
-
-# --- 5) 문서 소스 디렉터리 제거 ---
-echo "== 문서 소스 파일 제거"
-for id in $ORPHAN_IDS $ADMIN_IDS; do
-  [ -z "$id" ] && continue
-  find "$FILES" -type d -path "*/sources/$id" -prune -exec rm -rf {} + 2>/dev/null || true
-done
-
-# --- 6) 페이지 파일 제거 (샘플 2 + 고아 4) ---
-echo "== 페이지 파일 제거"
-for n in 1 2 6 7 14 15; do
-  rm -f "$FILES/wiki/ALL/pages/$n.md"
-done
-
-# --- 7) 목차에서 샘플 위키 줄 제거 ---
-echo "== 목차 정리"
-INDEX="$FILES/wiki/ALL/index.md"
-if [ -f "$INDEX" ]; then
-  if sed --version >/dev/null 2>&1; then
-    sed -i -E '/\(pages\/1[45]\.md\)/d' "$INDEX"       # GNU sed
-  else
-    sed -i '' -E '/\(pages\/1[45]\.md\)/d' "$INDEX"    # BSD sed (macOS)
-  fi
-fi
-
-echo "== 완료"
-```
+`run()` 이 실패를 삼키면 왜 위험한가: 예를 들어 4단계 `DELETE FROM document ...` 가 FK 제약에
+걸려 실패해도 초안은 그대로 5·6·7단계로 넘어가 DB 행은 남았는데 파일만 지워진 상태가 된다.
+이런 반쪽 실패는 `check.sh` 가 다음에 잡아주긴 하지만, `cleanup.sh` 자체가 "여기서 멈췄다"고
+말해주는 것과 "끝까지 돌고 나서야 안다"의 차이는 크다.
 
 - [ ] **Step 2: 실행 권한을 주고 돌린다**
 
@@ -484,7 +318,7 @@ Run:
 ./tools/demo-data/check.sh; echo "종료코드: $?"
 ```
 
-Expected: 종료코드 0, `== 통과`. 지표는 `위키 16 · 문서 23 · 계정 13 · 아웃링크 12 · 고아 문서 0`.
+Expected: 종료코드 0, `== 통과`. 지표는 `위키 16 · 문서 21 · 계정 13 · 아웃링크 12 · 고아 문서 0`.
 
 - [ ] **Step 4: 목차와 파일을 눈으로 확인한다**
 
@@ -526,6 +360,7 @@ git commit -m "chore(ai): 시연 데이터에서 QA 잔재를 제거하는 스�
 
 **Files:**
 - Create: `ai/tools/demo-data/org.sql`
+- Create: `ai/tools/demo-data/org.sh`
 
 **Interfaces:**
 - Consumes: Task 3 을 마친 `ajt_demo`
@@ -548,8 +383,10 @@ git commit -m "chore(ai): 시연 데이터에서 QA 잔재를 제거하는 스�
 -- 조직을 시연 형태로 재구성한다. ajt_demo 에서만 실행한다.
 -- 목표: 총관리자 1 + 개발부·디자인부·인사부 각 (관리자 1 + 사원 4) = 16명
 
--- 안전장치: 원본에 걸면 Unknown column 으로 즉시 중단된다 (THROW_ERROR 는 없는 식별자다).
-SELECT IF(DATABASE() = 'ajt_demo', 'ok', THROW_ERROR) INTO @guard;
+-- 안전장치는 SQL 이 아니라 org.sh 에 있다. MySQL 은 IF() 의 미평가 분기도 파싱 시점에
+-- 식별자를 해석하므로 `IF(DATABASE()='ajt_demo','ok',THROW_ERROR)` 는 올바른 DB 에서도
+-- Unknown column 으로 죽는다 (MySQL 8.4 에서 실측). 그래서 clone.sh·cleanup.sh 와 같이
+-- bash 쪽에서 대상 DB 를 막는다.
 
 -- 1) 이기획(4)의 챗봇 질문·답변을 먼저 지운다 (FK 역순)
 DELETE FROM answer_source
@@ -594,14 +431,35 @@ UNION ALL
 SELECT 4, 'hr.seo@ajt.com',      '서다인', password_hash, 'AJT-2026-0403', 'EMPLOYEE', 'APPROVED', 'ACTIVE' FROM member WHERE member_id = 2;
 ```
 
+- [ ] **Step 1b: `org.sh` 를 작성한다**
+
+`org.sql` 을 직접 파이프하지 않고 이 래퍼로 적용한다. 가드와 실패 판정이 여기 있다.
+
+> ⚠️ **정본은 `ai/tools/demo-data/org.sh` 다.** 아래는 작성 당시 초안이고, 재실행 가드가
+> 빠져 있다. **그대로 복사해 실행하지 않는다** — 이미 적용된 `ajt_demo` 에 다시 돌리면
+> `member.email` UNIQUE 제약 위반으로 죽으면서도 1~4번(DELETE·UPDATE)은 이미 반영된
+> 상태라 무엇이 성공했는지 헷갈린다.
+
+| 항목 | 이 초안 | 실제 `org.sh` |
+| --- | --- | --- |
+| DB 가드 | `ajt`·`ajt_prod` 만 확인 | `$SRC_DB` (기본 `ajt`)와 같은 경우까지 확인 |
+| 재실행 가드 | 없음 | `dev.kim@ajt.com` 존재 여부로 이미 적용됐는지 먼저 확인하고, 있으면 "이미 적용된 상태다 — 재실행할 수 없다"며 처음부터 다시 만들라고 안내한 뒤 종료 |
+
+재실행 가드가 필요한 이유는 `org.sql` 쪽에 있다. 1~4번(DELETE·UPDATE)은 두 번째 실행에서
+no-op 이 되지만, 5번 INSERT 는 `member.email`·`member.employee_no` 의 UNIQUE 제약에 걸려
+중복 키 오류로 죽는다. 다시 하려면 `org.sql` 을 고치지 말고 `clone.sh` 로 `ajt_demo` 를
+원본에서 새로 복제 → `cleanup.sh` → `org.sh` 순서로 처음부터 다시 만든다.
+
 - [ ] **Step 2: 실행한다**
 
 Run:
 ```bash
-cd ai && docker exec -i ajt-mysql bash -c 'mysql --default-character-set=utf8mb4 -uroot -p$MYSQL_ROOT_PASSWORD ajt_demo' < tools/demo-data/org.sql
+cd ai && chmod +x tools/demo-data/org.sh && ./tools/demo-data/org.sh
 ```
 
-Expected: 오류 없음. FK 오류가 나면 삭제 순서(1→2→3)를 지켰는지 본다.
+Expected: `== 완료`. FK 오류가 나면 삭제 순서(1→2→3)를 지켰는지 본다.
+
+가드도 확인한다 — `DST_DB=ajt ./tools/demo-data/org.sh` 가 아무것도 바꾸지 않고 오류로 끝나야 하고, 그 뒤 `ajt` 가 여전히 위키 18 · 문서 53 · 계정 13 이어야 한다.
 
 - [ ] **Step 3: 부서별 인원을 확인한다**
 
@@ -637,13 +495,13 @@ Run:
 ./tools/demo-data/check.sh; echo "종료코드: $?"
 ```
 
-Expected: 종료코드 0. 지표는 `위키 16 · 문서 23 · 계정 16 · 아웃링크 12 · 고아 문서 0`.
+Expected: 종료코드 0. 지표는 `위키 16 · 문서 21 · 계정 16 · 아웃링크 12 · 고아 문서 0`.
 
 - [ ] **Step 6: 커밋**
 
 ```bash
 cd /Users/wolyong/workspace/AJT/S15P11B106
-git add ai/tools/demo-data/org.sql
+git add ai/tools/demo-data/org.sql ai/tools/demo-data/org.sh
 git commit -m "chore(ai): 시연용 조직 재구성 스크립트를 추가한다
 
 총관리자 1명과 개발부·디자인부·인사부 각 관리자 1명·사원 4명으로 16명을 맞춘다.
@@ -688,7 +546,7 @@ Expected: 16건. `[샘플]` 로 시작하는 항목이 없다.
 
 문서 목록을 연다.
 
-Expected: 23건. 같은 파일명이 여러 번 나오지 않고, `FAILED` 상태 문서와 `[샘플] *` 문서가 없다.
+Expected: 21건. `03-service-rules-amendment.md` 두 판본(1033B·3440B)을 빼면 같은 파일명이 두 번 나오지 않고, `FAILED` 상태 문서와 `[샘플] *` 문서가 없다.
 
 - [ ] **Step 4: 링크가 실제로 걸리는지 본다**
 
@@ -711,8 +569,8 @@ Expected: 각주에 `관리자지시-*.md` 인용이 남아 있고 근거 문서
 ```markdown
 ## 확인 (2026-08-08)
 
-- `check.sh` 통과 — 위키 16 · 문서 23 · 계정 16 · 아웃링크 12
-- 백엔드를 `ajt_demo` 에 물려 기동, 위키 목록 16건·문서 목록 23건 확인
+- `check.sh` 통과 — 위키 16 · 문서 21 · 계정 16 · 아웃링크 12
+- 백엔드를 `ajt_demo` 에 물려 기동, 위키 목록 16건·문서 목록 21건 확인
 - 「연차유급휴가 규정」의 위키 링크 2개가 화면에서 동작
 - 관리자 지시 각주(45·57·63)가 근거 문서로 열림
 
