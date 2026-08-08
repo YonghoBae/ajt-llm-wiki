@@ -25,9 +25,26 @@ q() {
     2>/dev/null
 }
 run() {
-  docker exec "$CONTAINER" bash -c \
-    "mysql --default-character-set=utf8mb4 -uroot -p\$MYSQL_ROOT_PASSWORD -D $DB -e \"$1\"" \
-    2>&1 | grep -v 'Using a password' || true
+  # docker exec(=mysql) 의 종료 코드를 grep 이 덮어쓰지 않게 먼저 변수에 담아 판정한다.
+  # grep -v 는 걸러낼 줄이 없으면 자체적으로 exit 1 을 내므로, 화면 출력에만 파이프를
+  # 쓰고 성공/실패 판정은 그 전에 캡처한 rc 로 한다.
+  # out="$(...)" 를 if 조건 밖에서 단독 대입문으로 쓰면, 대입문 자체의 종료 코드가
+  # 명령 치환 실패를 그대로 물려받아 set -e 가 바로 그 자리에서 스크립트를 죽인다 —
+  # 그러면 아래의 진단 메시지도, exit "$rc" 도 실행되지 못한 채 조용히 죽는다.
+  # if 조건 안에 넣으면 errexit 예외 구간이 되어 rc 를 안전하게 캡처할 수 있다.
+  local sql="$1" out rc
+  if out="$(docker exec "$CONTAINER" bash -c \
+    "mysql --default-character-set=utf8mb4 -uroot -p\$MYSQL_ROOT_PASSWORD -D $DB -e \"$sql\"" \
+    2>&1)"; then
+    rc=0
+  else
+    rc=$?
+  fi
+  echo "$out" | grep -v 'Using a password' || true
+  if [ "$rc" -ne 0 ]; then
+    echo "SQL 실행 실패 (종료 코드 $rc): $sql" >&2
+    exit "$rc"
+  fi
 }
 
 # --- 1) 지울 문서 ID 를 먼저 모은다 (DB 를 지우기 전에 파일 경로가 필요하다) ---
@@ -75,11 +92,24 @@ run "UPDATE wiki SET document_refs = JSON_ARRAY(28)                         WHER
 run "DELETE FROM document WHERE document_id IN (25, 32);"
 
 # --- 6) 문서 소스 디렉터리 제거 ---
+#    rm -rf 실패(권한 등)를 조용히 삼키지 않는다 — DB 행은 지워졌는데 파일이 남으면
+#    고아가 생기고, 3단계의 UPDATE 실패와 겹치면 어디서도 드러나지 않는다.
 echo "== 문서 소스 파일 제거"
+RM_FAIL=0
 for id in $ORPHAN_IDS $ADMIN_IDS $DUP_IDS; do
   [ -z "$id" ] && continue
-  find "$FILES" -type d -path "*/sources/$id" -prune -exec rm -rf {} + 2>/dev/null || true
+  while IFS= read -r dir; do
+    [ -z "$dir" ] && continue
+    if ! rm -rf "$dir"; then
+      RM_FAIL=$((RM_FAIL + 1))
+      echo "삭제 실패: $dir" >&2
+    fi
+  done < <(find "$FILES" -type d -path "*/sources/$id" -prune 2>/dev/null)
 done
+if [ "$RM_FAIL" -gt 0 ]; then
+  echo "문서 소스 삭제 실패 ${RM_FAIL}건 — 고아 파일이 남았을 수 있다" >&2
+  exit 1
+fi
 
 # --- 7) 페이지 파일 제거 (샘플 2 + 고아 4) ---
 echo "== 페이지 파일 제거"
