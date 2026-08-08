@@ -70,3 +70,28 @@ rm -rf backend/build/ajt-demo-documents
 - 기본 프로파일 `local` 은 H2 인메모리 + `ddl-auto: create-drop` + 샘플 시드다.
   MySQL 을 쓰려면 `SPRING_APPLICATION_JSON` 등으로 datasource·ddl-auto·local-data 를
   함께 덮어야 한다. 하나라도 빠지면 조용히 H2 로 뜬다
+
+## 위키 본문을 손으로 고칠 때 (reindex.py)
+
+위키 에이전트를 돌리면 비용이 들어, 시연 데이터의 본문 수정은 사람이 직접 한다.
+그런데 본문만 고치면 `wiki.content_hash` 와 `wiki_search_chunk` 가 어긋난다 —
+검색이 옛 내용을 찾고, 다음 에이전트 실행이 변경을 감지하지 못한다.
+
+`reindex.py` 가 백엔드의 `WikiSearchIndexer.replace` 와 같은 결과를 만들어 그 둘을 맞춘다.
+
+```bash
+./tools/demo-data/reindex.py --all --verify        # 고치기 전에 재현이 정확한지 확인
+./tools/demo-data/reindex.py --wiki 8 10 --apply   # 고친 뒤 재색인
+./tools/demo-data/check.sh                         # 정합성 확인
+```
+
+**고치기 전에 반드시 `--verify` 를 돌린다.** 지금 DB 에 있는 청크와 이 스크립트가
+재현한 청크가 완전히 일치해야 한다. 일치하지 않으면 자바 쪽 청킹 규칙이 바뀐 것이므로,
+그대로 진행하면 조용히 어긋난 색인을 만든다.
+
+본문 외에 함께 맞춰야 하는 것:
+
+- 원본문서를 고쳤으면 `document.file_size` 도 실제 파일 크기로 갱신한다
+- `original.md` 와 `parsed.md` 를 같은 내용으로 유지한다 (마크다운은 파싱본이 원문과 같다)
+- 각주는 `[^n]: <문서 파일명>, <섹션 제목> — "<인용문>"` 형식이고, 인용문은 근거 문서에
+  **연속으로 존재하는 문자열**이어야 한다. 떨어진 문장을 이어붙이지 않는다
