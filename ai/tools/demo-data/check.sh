@@ -177,6 +177,23 @@ else
   report "스코프의 index_path 파일이 실재한다" "$(echo "$SCOPE_INDEX_MISSING" | sed '/^$/d')"
 fi
 
+# 9. 위키 관계가 대칭인가 — wiki.wiki_refs 는 무방향 관계라 양쪽이 서로를 가리켜야
+#    한다. 백엔드도 기동할 때 WikiRelationIntegrityConfig 로 이 대칭성을 점검한다.
+report "위키 관계가 대칭이다" "$(q "
+  SELECT CONCAT('위키 ', a.wiki_id, ' -> ', j.t, ' (역참조 없음)')
+  FROM wiki a
+  JOIN JSON_TABLE(a.wiki_refs, '\\\$[*]' COLUMNS(t BIGINT PATH '\\\$')) j
+  JOIN wiki b ON b.wiki_id = j.t
+  WHERE NOT JSON_CONTAINS(b.wiki_refs, CAST(a.wiki_id AS JSON))")"
+
+# 10. 위키가 가리키는 위키가 실재하는가 (끊긴 위키 참조)
+report "위키가 가리키는 위키가 실재한다" "$(q "
+  SELECT CONCAT('위키 ', a.wiki_id, ' -> 없는 위키 ', j.t)
+  FROM wiki a
+  JOIN JSON_TABLE(a.wiki_refs, '\\\$[*]' COLUMNS(t BIGINT PATH '\\\$')) j
+  LEFT JOIN wiki b ON b.wiki_id = j.t
+  WHERE b.wiki_id IS NULL")"
+
 # 지표 — 실패 조건이 아니다.
 # 고아 문서는 결함이 아니다: 올리고 아직 변환하지 않은 문서는 정상적으로 고아다.
 # 단, 지표 조회 자체가 실패하면 공란으로 찍지 않고 오류를 드러내며 FAIL 로 잡는다.
@@ -194,6 +211,7 @@ WIKIS=$(metric "SELECT COUNT(*) FROM wiki")
 DOCS=$(metric "SELECT COUNT(*) FROM document")
 MEMBERS=$(metric "SELECT COUNT(*) FROM member")
 ORPHAN_DOCS=$(metric "SELECT COUNT(*) FROM document WHERE JSON_LENGTH(document_wiki_refs) = 0")
+ISOLATED_WIKIS=$(metric "SELECT COUNT(*) FROM wiki WHERE JSON_LENGTH(wiki_refs) = 0")
 LINKS=$(grep -rhoE '\]\(pages/[^)]+\)' "$FILES"/wiki/*/pages/*.md 2>/dev/null | wc -l | tr -d ' ')
 # ai_job.document_ids 가 이미 삭제된 문서를 가리키는 경우는 지표로만 본다 — 실패로
 # 잡지 않는다. 과거 작업 이력이라 결함인지 판단이 애매하기 때문이다.
@@ -215,7 +233,7 @@ else
     <(echo "$DOC_IDS_RESULT" | sort -u) \
     | sed '/^$/d' | wc -l | tr -d ' ')
 fi
-echo "-- 지표: 위키 $WIKIS · 문서 $DOCS · 계정 $MEMBERS · 아웃링크 $LINKS · 고아 문서 $ORPHAN_DOCS · 끊긴 ai_job 참조 $BROKEN_AI_JOB_REFS · 고아 원본문서 디렉터리 $ORPHAN_SOURCE_DIRS"
+echo "-- 지표: 위키 $WIKIS · 문서 $DOCS · 계정 $MEMBERS · 아웃링크 $LINKS · 고아 문서 $ORPHAN_DOCS · 끊긴 ai_job 참조 $BROKEN_AI_JOB_REFS · 고아 원본문서 디렉터리 $ORPHAN_SOURCE_DIRS · 고립 위키 $ISOLATED_WIKIS"
 
 if [ "$FAIL" -eq 0 ]; then echo "== 통과"; else echo "== 실패"; fi
 exit "$FAIL"
