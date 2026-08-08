@@ -11,6 +11,11 @@ DEMO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$DEMO_DIR/../../.." && pwd)"
 FILES="$REPO_ROOT/backend/build/ajt-demo-documents"
 
+if [ ! -d "$FILES" ]; then
+  echo "파일 루트가 없다: $FILES" >&2
+  exit 1
+fi
+
 FAIL=0
 
 # q() 는 "결과 없음"과 "조회 실패"를 구분해서 알려야 한다.
@@ -72,6 +77,16 @@ report "문서와 위키의 참조가 양방향으로 맞는다" "$(q "
   JOIN JSON_TABLE(d.document_wiki_refs, '\\\$[*]' COLUMNS (wid BIGINT PATH '\\\$')) j
   JOIN wiki w ON w.wiki_id = j.wid
   WHERE NOT JSON_CONTAINS(w.document_refs, CAST(d.document_id AS JSON))")"
+
+# 2b. 역방향 dangling — 문서가 가리키는 위키가 실재하는가
+#     검사 2 는 wiki 와의 INNER JOIN 이라, 위키가 이미 삭제됐으면 행 자체가 사라져
+#     검출되지 않는다. cleanup.sh 가 위키를 지우므로 이 방향도 LEFT JOIN 으로 봐야 한다.
+report "문서가 가리키는 위키가 실재한다" "$(q "
+  SELECT CONCAT('문서 ', d.document_id, ' -> 없는 위키 ', j.wid)
+  FROM document d
+  JOIN JSON_TABLE(d.document_wiki_refs, '\\\$[*]' COLUMNS (wid BIGINT PATH '\\\$')) j
+  LEFT JOIN wiki w ON w.wiki_id = j.wid
+  WHERE w.wiki_id IS NULL")"
 
 # 3. 중복 업로드 — 같은 스코프에 같은 파일명·같은 크기가 둘 이상
 #    file_size 를 묶음 조건에 넣는 이유: 같은 파일명이어도 내용이 다르면 다른 문서다.
@@ -148,7 +163,15 @@ DOCS=$(metric "SELECT COUNT(*) FROM document")
 MEMBERS=$(metric "SELECT COUNT(*) FROM member")
 ORPHAN_DOCS=$(metric "SELECT COUNT(*) FROM document WHERE JSON_LENGTH(document_wiki_refs) = 0")
 LINKS=$(grep -rhoE '\]\(pages/[^)]+\)' "$FILES"/wiki/*/pages/*.md 2>/dev/null | wc -l | tr -d ' ')
-echo "-- 지표: 위키 $WIKIS · 문서 $DOCS · 계정 $MEMBERS · 아웃링크 $LINKS · 고아 문서 $ORPHAN_DOCS"
+# ai_job.document_ids 가 이미 삭제된 문서를 가리키는 경우는 지표로만 본다 — 실패로
+# 잡지 않는다. 과거 작업 이력이라 결함인지 판단이 애매하기 때문이다.
+BROKEN_AI_JOB_REFS=$(metric "
+  SELECT COUNT(*)
+  FROM ai_job j
+  JOIN JSON_TABLE(j.document_ids, '\\\$[*]' COLUMNS (did BIGINT PATH '\\\$')) t
+  LEFT JOIN document d ON d.document_id = t.did
+  WHERE d.document_id IS NULL")
+echo "-- 지표: 위키 $WIKIS · 문서 $DOCS · 계정 $MEMBERS · 아웃링크 $LINKS · 고아 문서 $ORPHAN_DOCS · 끊긴 ai_job 참조 $BROKEN_AI_JOB_REFS"
 
 if [ "$FAIL" -eq 0 ]; then echo "== 통과"; else echo "== 실패"; fi
 exit "$FAIL"

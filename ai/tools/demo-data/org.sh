@@ -4,13 +4,14 @@
 set -euo pipefail
 
 CONTAINER="${MYSQL_CONTAINER:-ajt-mysql}"
+SRC_DB="${SRC_DB:-ajt}"
 DB="${DST_DB:-ajt_demo}"
 
 DEMO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SQL="$DEMO_DIR/org.sql"
 
 # 안전장치 — SQL 안에서는 못 한다 (MySQL 이 IF() 의 미평가 분기도 파싱 시점에 해석한다)
-if [ "$DB" = "ajt" ] || [ "$DB" = "ajt_prod" ]; then
+if [ "$DB" = "ajt" ] || [ "$DB" = "ajt_prod" ] || [ "$DB" = "$SRC_DB" ]; then
   echo "원본 DB 에는 실행하지 않는다: $DB" >&2
   exit 1
 fi
