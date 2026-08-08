@@ -6,6 +6,12 @@
 **원본을 지우지 않는다.** 로컬 `ajt` 와 `backend/build/ajt-documents` 는 읽기만 하고,
 모든 작업은 복제본(`ajt_demo`, `backend/build/ajt-demo-documents`)에서 한다.
 
+## 전제 조건
+
+- `ajt-mysql` 컨테이너가 떠 있어야 한다
+- 원본 파일 루트 `backend/build/ajt-documents` 가 이미 있어야 한다 (백엔드를 한 번 이상 돌린 상태)
+- 아래 명령은 모두 `ai/` 디렉터리에서 실행한다
+
 ## 순서
 
 ```bash
@@ -14,7 +20,7 @@ cd ai
 ./tools/demo-data/check.sh     # 잔재가 검출된다 (정상)
 ./tools/demo-data/cleanup.sh   # QA 잔재 제거
 ./tools/demo-data/check.sh     # 통과
-docker exec -i ajt-mysql bash -c 'mysql --default-character-set=utf8mb4 -uroot -p$MYSQL_ROOT_PASSWORD ajt_demo' < tools/demo-data/org.sql
+./tools/demo-data/org.sh       # 조직 재구성 적용 (가드 포함)
 ./tools/demo-data/check.sh     # 통과
 ```
 
@@ -30,7 +36,7 @@ sh gradlew bootRun
 ## 되돌리기
 
 ```bash
-docker exec ajt-mysql bash -c 'mysql -uroot -p$MYSQL_ROOT_PASSWORD -e "DROP DATABASE ajt_demo"'
+docker exec ajt-mysql bash -c 'mysql --default-character-set=utf8mb4 -uroot -p$MYSQL_ROOT_PASSWORD -e "DROP DATABASE ajt_demo"'
 rm -rf backend/build/ajt-demo-documents
 ```
 

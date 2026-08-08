@@ -4,13 +4,14 @@
 set -euo pipefail
 
 CONTAINER="${MYSQL_CONTAINER:-ajt-mysql}"
+SRC_DB="${SRC_DB:-ajt}"
 DB="${DST_DB:-ajt_demo}"
 
 DEMO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$DEMO_DIR/../../.." && pwd)"
 FILES="$REPO_ROOT/backend/build/ajt-demo-documents"
 
-if [ "$DB" = "ajt" ] || [ "$DB" = "ajt_prod" ]; then
+if [ "$DB" = "ajt" ] || [ "$DB" = "ajt_prod" ] || [ "$DB" = "$SRC_DB" ]; then
   echo "원본 DB 에는 실행하지 않는다: $DB" >&2
   exit 1
 fi
@@ -19,10 +20,26 @@ if [ ! -d "$FILES" ]; then
   exit 1
 fi
 
+# q() 는 check.sh 와 같은 방식으로 stderr 를 버리지 않고 종료 코드와 함께 판정한다.
+# 예전에는 2>/dev/null 로 오류를 삼켜 조회 실패가 "결과 없음"으로 묻혔다 — 지금은
+# ORPHAN_N=26 가드에 우연히 걸려 안전하지만, 이 함수가 다른 곳에 쓰이면 깨진다.
+# $(q ...) 는 명령 치환(서브셸)이라 여기서 exit 해도 이 스크립트 전체는 안 죽는다 —
+# 그래서 exit 대신 문자열 마커(QUERY_ERROR:)로 실패를 실어 호출부가 직접 판정하게 한다.
 q() {
-  docker exec "$CONTAINER" bash -c \
-    "mysql --default-character-set=utf8mb4 -uroot -p\$MYSQL_ROOT_PASSWORD -N -D $DB -e \"$1\"" \
-    2>/dev/null
+  local sql="$1" out err rc
+  local errfile
+  errfile="$(mktemp)"
+  out="$(docker exec "$CONTAINER" bash -c \
+    "mysql --default-character-set=utf8mb4 -uroot -p\$MYSQL_ROOT_PASSWORD -N -D $DB -e \"$sql\"" \
+    2>"$errfile")"
+  rc=$?
+  err="$(grep -v 'Using a password' "$errfile")"
+  rm -f "$errfile"
+  if [ "$rc" -ne 0 ] || [ -n "$err" ]; then
+    echo "QUERY_ERROR: ${err:-mysql exited with status $rc}"
+    return 1
+  fi
+  echo "$out"
 }
 run() {
   # docker exec(=mysql) 의 종료 코드를 grep 이 덮어쓰지 않게 먼저 변수에 담아 판정한다.
@@ -49,6 +66,10 @@ run() {
 
 # --- 1) 지울 문서 ID 를 먼저 모은다 (DB 를 지우기 전에 파일 경로가 필요하다) ---
 ORPHAN_IDS="$(q "SELECT document_id FROM document WHERE JSON_LENGTH(document_wiki_refs) = 0 ORDER BY document_id")"
+if [[ "$ORPHAN_IDS" == QUERY_ERROR:* ]]; then
+  echo "고아 문서 조회 실패: ${ORPHAN_IDS#QUERY_ERROR: }" >&2
+  exit 1
+fi
 ORPHAN_N="$(echo "$ORPHAN_IDS" | sed '/^$/d' | wc -l | tr -d ' ')"
 ADMIN_IDS="49 56 60 62"
 
