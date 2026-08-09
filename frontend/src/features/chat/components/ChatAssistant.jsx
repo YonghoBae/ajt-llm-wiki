@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { ChevronDown, ChevronUp, Send, Sparkles, X } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { ArrowUpRight, Send, Sparkles, X } from 'lucide-react'
 import ColumnResizer from '@/features/wiki/components/ColumnResizer'
 import ChatMarkdown from '@/features/wiki/components/ChatMarkdown'
 import { askQuestion, fetchQuestionHistory } from '../api'
@@ -23,39 +24,40 @@ const WELCOME_MESSAGE = {
   sources: [],
 }
 
-function SourceCard({ source }) {
-  const [open, setOpen] = useState(false)
-  const isWiki = source.type === 'wiki'
+// 위키 출처는 그 위키로 넘어간다. 종전에는 눌러도 접기/펼치기만 됐고, 펼치면
+// `source.evidenceDocuments` 를 그리게 돼 있었는데 **응답에 그런 필드가 없다**
+// (`QuestionSourceResponse` 는 type·wikiId·scheduleId·title 넷뿐이다). 그래서 눌러도
+// 늘 빈 칸이 열렸다. 일정은 사원이 볼 상세 경로가 없어(admin/schedules 뿐) 링크로
+// 만들지 않고 표시만 한다.
+function SourceCard({ source, onNavigate }) {
+  const isWiki = source.type === 'wiki' && source.wikiId
+  const body = (
+    <span className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left">
+      <span>
+        <span className="block text-xs font-semibold text-primary-700">{source.title}</span>
+        <span className="text-[11px] text-slate-400">{source.type === 'wiki' ? '위키 출처' : '일정 출처'}</span>
+      </span>
+      {isWiki && <ArrowUpRight className="size-3.5 shrink-0 text-slate-400" />}
+    </span>
+  )
+  const shell = 'mt-2 block overflow-hidden rounded-lg border border-primary-100 bg-primary-50/60'
+  if (!isWiki) return <div className={shell}>{body}</div>
   return (
-    <div className="mt-2 overflow-hidden rounded-lg border border-primary-100 bg-primary-50/60">
-      <button type="button" onClick={() => isWiki && setOpen((value) => !value)} className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left">
-        <span>
-          <span className="block text-xs font-semibold text-primary-700">{source.title}</span>
-          <span className="text-[11px] text-slate-400">{isWiki ? '위키 출처' : '일정 출처'}</span>
-        </span>
-        {isWiki && (open ? <ChevronUp className="size-3.5 text-slate-400" /> : <ChevronDown className="size-3.5 text-slate-400" />)}
-      </button>
-      {open && source.evidenceDocuments?.length > 0 && (
-        <div className="border-t border-primary-100 px-3 py-2">
-          {source.evidenceDocuments.map((document) => (
-            <a key={document.documentId} href={document.downloadUrl} className="block truncate text-[11px] text-primary-600 hover:underline">
-              원본문서 · {document.originalFileName}
-            </a>
-          ))}
-        </div>
-      )}
-    </div>
+    <Link to={`/wiki/${source.wikiId}`} onClick={onNavigate}
+          className={`${shell} focus-ring transition hover:border-primary-300 hover:bg-primary-50`}>
+      {body}
+    </Link>
   )
 }
 
-function MessageBubble({ message }) {
+function MessageBubble({ message, onNavigate }) {
   const mine = message.role === 'user'
   return (
     <div className={`flex ${mine ? 'justify-end' : 'justify-start gap-2'}`}>
       {!mine && <span className="mt-1 flex size-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-primary-500 to-violet-600 text-white"><Sparkles className="size-4" /></span>}
       <div className={`max-w-[82%] rounded-2xl px-4 py-3 text-sm leading-6 ${mine ? 'rounded-br-md bg-slate-200 text-slate-800' : 'rounded-bl-md border border-slate-200 bg-white text-slate-700 shadow-sm'}`}>
         <ChatMarkdown markdown={message.content} tone="agent" />
-        {message.sources?.map((source) => <SourceCard key={`${source.type}-${source.wikiId ?? source.scheduleId}`} source={source} />)}
+        {message.sources?.map((source) => <SourceCard key={`${source.type}-${source.wikiId ?? source.scheduleId}`} source={source} onNavigate={onNavigate} />)}
       </div>
     </div>
   )
@@ -201,7 +203,11 @@ export default function ChatAssistant() {
         </header>
 
         <div className="flex-1 space-y-4 overflow-y-auto bg-gradient-to-b from-blue-50/80 via-indigo-50/70 to-violet-50/80 p-4">
-          {messages.map((message) => <MessageBubble key={message.id} message={message} />)}
+          {/* 출처를 누르면 위키로 넘어간다. 패널이 z-50 으로 화면을 덮고 있어 닫아 주지
+              않으면 넘어간 위키가 가려진다. */}
+          {messages.map((message) => (
+            <MessageBubble key={message.id} message={message} onNavigate={() => setOpen(false)} />
+          ))}
           {mutation.isPending && (
             <div className="flex items-center gap-2 text-xs text-slate-400">
               <span className="flex size-7 items-center justify-center rounded-lg bg-primary-500 text-white"><Sparkles className="size-4" /></span>
