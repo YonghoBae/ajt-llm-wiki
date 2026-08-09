@@ -229,14 +229,6 @@ report "재택근무가 주 2일 한도를 지킨다" "$(q "
     HAVING COUNT(*) > 2
   ) t")"
 
-# 14. 챗봇 답변에 출처가 붙어 있는가
-# 출처가 비면 화면에 근거 없는 답으로 보인다. 실제로 `build_response` 의 폴백 조건이
-# 어긋나 출처가 조용히 0건이 된 적이 있다 (2026-08-09 수정).
-report "챗봇 답변에 출처가 있다" "$(q "
-  SELECT CONCAT('답변 ', a.ai_answer_id, ' (질문 ', a.ai_question_id, ') 에 출처가 없다')
-  FROM ai_answer a LEFT JOIN answer_source s ON s.ai_answer_id = a.ai_answer_id
-  WHERE s.answer_source_id IS NULL")"
-
 # 15. 출처가 무엇을 가리키는지 남아 있는가
 # `answer_source` 의 FK 는 ON DELETE SET NULL 이다. 위키나 일정을 지워도 행은 남고
 # 가리키던 id 만 NULL 이 된다 — 화면에는 제목만 있고 눌러도 안 열리는 출처가 된다.
@@ -290,9 +282,15 @@ SCHEDULES_AI=$(metric "SELECT COUNT(*) FROM schedule WHERE source_group_key IS N
 INQUIRIES=$(metric "SELECT COUNT(*) FROM inquiry")
 INQUIRIES_OPEN=$(metric "SELECT COUNT(*) FROM inquiry WHERE status = 'PENDING'")
 SIGNUP_PENDING=$(metric "SELECT COUNT(*) FROM member WHERE signup_status = 'PENDING'")
+# 출처 0건 답변은 실패가 아니다 — 찾아봤지만 없어서 「모른다」고 답한 것이 정상이기
+# 때문이다(FR-QNA-007). 권한 밖 위키를 물었을 때도 여기 잡힌다. 다만 갑자기 늘면
+# 도구 호출이 깨진 신호라 눈에 보이게 세어 둔다 (2026-08-09 read_wiki 400 사고).
+NO_SOURCE_ANSWERS=$(metric "SELECT COUNT(*) FROM ai_answer a
+  LEFT JOIN answer_source s ON s.ai_answer_id = a.ai_answer_id
+  WHERE s.answer_source_id IS NULL")
 
 echo "-- 지표: 위키 $WIKIS · 문서 $DOCS · 계정 $MEMBERS · 아웃링크 $LINKS · 고아 문서 $ORPHAN_DOCS · 끊긴 ai_job 참조 $BROKEN_AI_JOB_REFS · 고아 원본문서 디렉터리 $ORPHAN_SOURCE_DIRS · 고립 위키 $ISOLATED_WIKIS"
-echo "-- 지표: 일정 $SCHEDULES (AI 추출 $SCHEDULES_AI) · 문의 $INQUIRIES (미답변 $INQUIRIES_OPEN) · 가입 승인 대기 $SIGNUP_PENDING"
+echo "-- 지표: 일정 $SCHEDULES (AI 추출 $SCHEDULES_AI) · 문의 $INQUIRIES (미답변 $INQUIRIES_OPEN) · 가입 승인 대기 $SIGNUP_PENDING · 출처 0건 답변 $NO_SOURCE_ANSWERS"
 
 if [ "$FAIL" -eq 0 ]; then echo "== 통과"; else echo "== 실패"; fi
 exit "$FAIL"
