@@ -238,6 +238,25 @@ report "챗봇 출처가 대상을 가리킨다" "$(q "
   FROM answer_source
   WHERE wiki_id IS NULL AND schedule_id IS NULL")"
 
+# 16. 설정된 최고관리자가 명부에 있는가
+# 백엔드는 `ajt.super-admin.email` 과 이메일이 일치하는 계정만 최고관리자로 본다
+# (SuperAdminChecker, S15P11B106-146). 명부를 다시 세우며 이메일을 바꾸면 최고관리자가
+# 0명이 되고, 위키 수정 채팅과 가입 승인 메뉴가 화면에서 통째로 사라진다 — DB 만 봐서는
+# 멀쩡해 보인다(2026-08-09 실제 사고). 기동에 쓰는 값을 SUPER_ADMIN_EMAIL 로 넘겨 대조한다.
+SUPER_ADMIN_EMAIL="${SUPER_ADMIN_EMAIL:-seojun.lee@ajt.com}"
+SUPER_ADMIN_HIT="$(q "
+  SELECT COUNT(*) FROM member
+  WHERE email = '$(sql_escape "$SUPER_ADMIN_EMAIL")'
+    AND role = 'ADMIN' AND signup_status = 'APPROVED' AND account_status = 'ACTIVE'")"
+if [[ "$SUPER_ADMIN_HIT" == QUERY_ERROR:* ]]; then
+  report "설정된 최고관리자가 명부에 있다" "$SUPER_ADMIN_HIT"
+elif [ "$SUPER_ADMIN_HIT" = "0" ]; then
+  report "설정된 최고관리자가 명부에 있다" \
+    "설정 이메일 $SUPER_ADMIN_EMAIL 에 해당하는 활성 관리자가 없다 — 최고관리자가 0명이다"
+else
+  report "설정된 최고관리자가 명부에 있다" ""
+fi
+
 # 지표 — 실패 조건이 아니다.
 # 고아 문서는 결함이 아니다: 올리고 아직 변환하지 않은 문서는 정상적으로 고아다.
 # 단, 지표 조회 자체가 실패하면 공란으로 찍지 않고 오류를 드러내며 FAIL 로 잡는다.

@@ -46,6 +46,7 @@ SPRING_APPLICATION_JSON='{
   },
   "ajt": {
     "local-data": { "enabled": false },
+    "super-admin": { "email": "seojun.lee@ajt.com" },
     "ai": { "internal-api-key": "local-dev-key" },
     "document": { "storage": { "root-path": "'"$(cd .. && pwd)"'/backend/build/ajt-demo-documents" } },
     "schedule": { "source-storage": { "root-path": "'"$(cd .. && pwd)"'/backend/build/ajt-demo-documents/schedule-sources" } }
