@@ -229,6 +229,23 @@ report "재택근무가 주 2일 한도를 지킨다" "$(q "
     HAVING COUNT(*) > 2
   ) t")"
 
+# 14. 챗봇 답변에 출처가 붙어 있는가
+# 출처가 비면 화면에 근거 없는 답으로 보인다. 실제로 `build_response` 의 폴백 조건이
+# 어긋나 출처가 조용히 0건이 된 적이 있다 (2026-08-09 수정).
+report "챗봇 답변에 출처가 있다" "$(q "
+  SELECT CONCAT('답변 ', a.ai_answer_id, ' (질문 ', a.ai_question_id, ') 에 출처가 없다')
+  FROM ai_answer a LEFT JOIN answer_source s ON s.ai_answer_id = a.ai_answer_id
+  WHERE s.answer_source_id IS NULL")"
+
+# 15. 출처가 무엇을 가리키는지 남아 있는가
+# `answer_source` 의 FK 는 ON DELETE SET NULL 이다. 위키나 일정을 지워도 행은 남고
+# 가리키던 id 만 NULL 이 된다 — 화면에는 제목만 있고 눌러도 안 열리는 출처가 된다.
+# 끊긴 참조가 아니라 이 「껍데기」가 실제로 생기는 고장 모양이다.
+report "챗봇 출처가 대상을 가리킨다" "$(q "
+  SELECT CONCAT('출처 ', answer_source_id, ' (', source_title, ') 가 가리키는 대상이 없다')
+  FROM answer_source
+  WHERE wiki_id IS NULL AND schedule_id IS NULL")"
+
 # 지표 — 실패 조건이 아니다.
 # 고아 문서는 결함이 아니다: 올리고 아직 변환하지 않은 문서는 정상적으로 고아다.
 # 단, 지표 조회 자체가 실패하면 공란으로 찍지 않고 오류를 드러내며 FAIL 로 잡는다.

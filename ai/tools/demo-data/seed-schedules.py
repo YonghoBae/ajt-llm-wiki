@@ -317,17 +317,24 @@ def main() -> int:
         return 0
 
     # 손으로 넣은 일정만 지운다. AI 추출본(source_group_key 있음)은 남긴다.
+    # 챗봇 답변 출처가 이 일정을 가리키고 있으면 함께 지운다. 조용히 지우면 「출처가
+    # 왜 사라졌지」가 되므로 몇 건을 지웠고 무엇을 다시 돌려야 하는지 말한다.
     doomed = mysql("SELECT schedule_id FROM schedule WHERE source_group_key IS NULL;",
                    args.container, args.db, read=True).split()
+    held = "0"
     if doomed:
         held = mysql("SELECT COUNT(*) FROM answer_source WHERE schedule_id IN "
                      f"({','.join(doomed)});", args.container, args.db, read=True).strip()
-        if held != "0":
-            print(f"지우려는 일정을 챗봇 답변 출처가 참조한다 ({held}건). 중단한다.",
-                  file=sys.stderr)
-            return 1
 
-    statements = [
+    statements = []
+    if held != "0":
+        print(f"!! 챗봇 답변 출처 {held}건이 이 일정을 가리키고 있어 함께 지운다.")
+        print("   일정 id 가 새로 매겨지므로 끝나면 반드시 다시 돌려라:")
+        print("   ./tools/demo-data/seed-chat-history.py --apply")
+        statements.append(
+            "DELETE FROM answer_source WHERE schedule_id IN "
+            "(SELECT schedule_id FROM schedule WHERE source_group_key IS NULL);")
+    statements += [
         "DELETE FROM schedule_department WHERE schedule_id IN "
         "(SELECT schedule_id FROM schedule WHERE source_group_key IS NULL);",
         "DELETE FROM schedule WHERE source_group_key IS NULL;",
