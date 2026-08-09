@@ -26,11 +26,42 @@ cd ai
 
 ## 백엔드를 복제본에 물려 띄우기
 
+> ⚠️ **`SPRING_DATASOURCE_URL` 하나만 덮으면 시연 데이터가 지워진다.**
+> 기본 프로파일이 `local` 이고 `application-local.yml` 에 `ddl-auto: create-drop` 과
+> 샘플 시드(`ajt.local-data.enabled: true`)가 걸려 있다. datasource 만 MySQL 로 돌리면
+> 기동할 때 `ajt_demo` 의 테이블을 전부 drop 하고 `[샘플]` 위키를 다시 넣는다.
+> **아래처럼 `SPRING_APPLICATION_JSON` 으로 ddl-auto·local-data 까지 함께 덮는다.**
+
 ```bash
 cd backend
-SPRING_DATASOURCE_URL='jdbc:mysql://127.0.0.1:3306/ajt_demo?characterEncoding=UTF-8&serverTimezone=Asia/Seoul' \
-DOCUMENT_STORAGE_ROOT="$(cd .. && pwd)/backend/build/ajt-demo-documents" \
-sh gradlew bootRun
+SPRING_APPLICATION_JSON='{
+  "spring": {
+    "datasource": {
+      "url": "jdbc:mysql://127.0.0.1:3306/ajt_demo?characterEncoding=UTF-8&serverTimezone=Asia/Seoul",
+      "driver-class-name": "com.mysql.cj.jdbc.Driver",
+      "username": "root", "password": "rootpw"
+    },
+    "jpa": { "hibernate": { "ddl-auto": "validate" } },
+    "h2": { "console": { "enabled": false } }
+  },
+  "ajt": {
+    "local-data": { "enabled": false },
+    "ai": { "internal-api-key": "local-dev-key" },
+    "document": { "storage": { "root-path": "'"$(cd .. && pwd)"'/backend/build/ajt-demo-documents" } },
+    "schedule": { "source-storage": { "root-path": "'"$(cd .. && pwd)"'/backend/build/ajt-demo-documents/schedule-sources" } }
+  }
+}' sh gradlew bootRun
+```
+
+기동 뒤 `ddl-auto` 가 `validate` 로 걸렸는지는 데이터 건수로 확인한다 —
+`./tools/demo-data/check.sh` 의 지표가 기동 전과 같으면 정상이다.
+
+AI 서버는 **`env -u` 로 셸에 주입된 Anthropic 변수를 걷어내고** 띄운다. 안 그러면
+`src/.env` 가 덮여 GMS 대신 직접 API 로 나가고 크레딧이 샌다.
+
+```bash
+cd ai
+env -u ANTHROPIC_BASE_URL -u ANTHROPIC_API_KEY uv run python -m wiki_api.serve --port 8000
 ```
 
 ## 되돌리기
