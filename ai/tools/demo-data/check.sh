@@ -194,6 +194,41 @@ report "위키가 가리키는 위키가 실재한다" "$(q "
   LEFT JOIN wiki b ON b.wiki_id = j.t
   WHERE b.wiki_id IS NULL")"
 
+# 11. 문의 상태와 답변이 짝을 이루는가
+# `inquiry_reply.inquiry_id` 가 UNIQUE 라 문의 하나에 답변 하나다. DONE 인데 답변이
+# 없거나 PENDING 인데 답변이 있으면 화면과 데이터가 어긋난다.
+report "문의 상태와 답변이 맞는다" "$(q "
+  SELECT CONCAT('문의 ', i.inquiry_id, ' 상태 ', i.status,
+                CASE WHEN r.inquiry_reply_id IS NULL THEN ' 인데 답변 없음' ELSE ' 인데 답변 있음' END)
+  FROM inquiry i LEFT JOIN inquiry_reply r ON r.inquiry_id = i.inquiry_id
+  WHERE (i.status = 'DONE' AND r.inquiry_reply_id IS NULL)
+     OR (i.status = 'PENDING' AND r.inquiry_reply_id IS NOT NULL)")"
+
+# 12. 부서 일정에 부서가 지정되어 있는가
+# DEPARTMENT 인데 schedule_department 가 비면 아무 부서에도 안 보인다 — 등록은 됐는데
+# 화면에서 사라지는 유형이라 눈으로는 못 찾는다.
+report "부서 일정에 부서가 있다" "$(q "
+  SELECT CONCAT('일정 ', s.schedule_id, ' (', s.title, ') 에 부서가 없다')
+  FROM schedule s LEFT JOIN schedule_department sd ON sd.schedule_id = s.schedule_id
+  WHERE s.visibility_type = 'DEPARTMENT' AND sd.schedule_id IS NULL")"
+
+# 13. 재택근무가 주 2일 한도를 지키는가
+# 「근무시간 및 근무형태 안내」 위키가 정한 한도다. 데이터가 규정을 어기면 챗봇 답과
+# 캘린더가 서로 다른 말을 한다. KST 로 환산해 주차를 센다 (저장은 UTC).
+# CONCAT 안에서 바로 묶으면 sql_mode=only_full_group_by 가 막는다 — 집계를 먼저 끝내고
+# 바깥에서 문장으로 만든다.
+report "재택근무가 주 2일 한도를 지킨다" "$(q "
+  SELECT CONCAT(t.name, ' — ', t.wk, ' 주차 ', t.days, '일')
+  FROM (
+    SELECT m.name AS name,
+           YEARWEEK(DATE_ADD(s.start_at, INTERVAL 9 HOUR), 3) AS wk,
+           COUNT(*) AS days
+    FROM schedule s JOIN member m ON m.member_id = s.author_id
+    WHERE s.visibility_type = 'PERSONAL' AND s.title = '재택근무'
+    GROUP BY m.name, YEARWEEK(DATE_ADD(s.start_at, INTERVAL 9 HOUR), 3)
+    HAVING COUNT(*) > 2
+  ) t")"
+
 # 지표 — 실패 조건이 아니다.
 # 고아 문서는 결함이 아니다: 올리고 아직 변환하지 않은 문서는 정상적으로 고아다.
 # 단, 지표 조회 자체가 실패하면 공란으로 찍지 않고 오류를 드러내며 FAIL 로 잡는다.
@@ -233,7 +268,14 @@ else
     <(echo "$DOC_IDS_RESULT" | sort -u) \
     | sed '/^$/d' | wc -l | tr -d ' ')
 fi
+SCHEDULES=$(metric "SELECT COUNT(*) FROM schedule")
+SCHEDULES_AI=$(metric "SELECT COUNT(*) FROM schedule WHERE source_group_key IS NOT NULL")
+INQUIRIES=$(metric "SELECT COUNT(*) FROM inquiry")
+INQUIRIES_OPEN=$(metric "SELECT COUNT(*) FROM inquiry WHERE status = 'PENDING'")
+SIGNUP_PENDING=$(metric "SELECT COUNT(*) FROM member WHERE signup_status = 'PENDING'")
+
 echo "-- 지표: 위키 $WIKIS · 문서 $DOCS · 계정 $MEMBERS · 아웃링크 $LINKS · 고아 문서 $ORPHAN_DOCS · 끊긴 ai_job 참조 $BROKEN_AI_JOB_REFS · 고아 원본문서 디렉터리 $ORPHAN_SOURCE_DIRS · 고립 위키 $ISOLATED_WIKIS"
+echo "-- 지표: 일정 $SCHEDULES (AI 추출 $SCHEDULES_AI) · 문의 $INQUIRIES (미답변 $INQUIRIES_OPEN) · 가입 승인 대기 $SIGNUP_PENDING"
 
 if [ "$FAIL" -eq 0 ]; then echo "== 통과"; else echo "== 실패"; fi
 exit "$FAIL"
