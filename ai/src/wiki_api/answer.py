@@ -100,12 +100,22 @@ def build_response(run: RunResult, ledger: ReadLedger) -> AnswerResponse:
         raise InternalError(EMPTY_ANSWER_CODE, "모델이 빈 답변을 냈습니다.", status=500)
 
     # 신고가 없으면 읽은 것 전부로 떨어진다 — 출처를 0개로 만드는 것보다 과다 포함이 낫다.
-    if report:
-        used_wikis = [str(i) for i in report.get("usedWikiIds") or []]
-        used_schedules = [str(i) for i in report.get("usedScheduleIds") or []]
-    else:
+    #
+    # **신고가 통째로 없을 때만이 아니라 ID 가 비었을 때도 떨어진다.** 조건이 `if report:`
+    # 였을 때는 모델이 `answer` 와 `questionType` 만 채우고 `usedWikiIds` 를 빠뜨리면
+    # 폴백이 걸리지 않아 출처가 조용히 0개가 됐다 — 실측(2026-08-09)에서 「브랜드 색상
+    # 코드가 뭐야?」·「연차가 며칠이야?」가 정확한 답을 내고도 근거 없이 저장됐다.
+    #
+    # 읽은 기록이 비어 있으면 여기서도 비는 것이 맞다. 검색만 하고 못 찾은 경우
+    # (FR-QNA-007)까지 근거를 지어내면 안 된다.
+    used_wikis = [str(i) for i in report.get("usedWikiIds") or []]
+    used_schedules = [str(i) for i in report.get("usedScheduleIds") or []]
+    if not used_wikis and not used_schedules:
         used_wikis = [wiki_id for wiki_id, _ in ledger.wikis]
         used_schedules = [schedule_id for schedule_id, _ in ledger.schedules]
+        if used_wikis or used_schedules:
+            logger.info("출처 신고가 비어 읽은 기록으로 채운다 — 위키 %s · 일정 %s",
+                        used_wikis, used_schedules)
 
     # 읽은 기록이 화이트리스트다. 안 읽은 것을 신고해도 여기서 빠진다.
     sources = [AnswerSource(type="wiki", wikiId=wiki_id,
@@ -115,6 +125,17 @@ def build_response(run: RunResult, ledger: ReadLedger) -> AnswerResponse:
                              title=ledger.title_of_schedule(schedule_id))
                 for schedule_id in used_schedules
                 if ledger.title_of_schedule(schedule_id)]
+
+    # 출처가 비는 일이 실제로 있었는데 무엇이 비었는지 남는 것이 없어 원인을 못 좁혔다
+    # (신고를 안 한 것인지, 본문을 안 읽은 것인지). 판정에 쓴 세 가지를 한 줄로 남긴다 —
+    # 질문·답변 본문은 개인정보가 실리므로 넣지 않는다.
+    if not sources:
+        logger.warning(
+            "출처 0건 — 부른 도구 %s · 읽은 위키 %s · 읽은 일정 %s · 신고 위키 %s · 신고 일정 %s",
+            dict(run.tool_calls or {}),
+            [wiki_id for wiki_id, _ in ledger.wikis],
+            [schedule_id for schedule_id, _ in ledger.schedules],
+            report.get("usedWikiIds"), report.get("usedScheduleIds"))
 
     kind = report.get("questionType")
     if kind not in ("wiki", "schedule", "mixed"):
