@@ -3,12 +3,16 @@ import { useMutation } from '@tanstack/react-query'
 import { ChevronDown, ChevronUp, Send, Sparkles, X } from 'lucide-react'
 import ColumnResizer from '@/features/wiki/components/ColumnResizer'
 import ChatMarkdown from '@/features/wiki/components/ChatMarkdown'
-import { askQuestion } from '../api'
+import { askQuestion, fetchQuestionHistory } from '../api'
 
 // 대화창 폭(px). 최소 390, 최대 화면 절반(50vw). 조정값은 localStorage로 유지한다.
 // 패널이 우측에 고정돼 있어 왼쪽 가장자리 손잡이를 왼쪽으로 끌면 넓어진다(ColumnResizer invert).
 const MIN_WIDTH = 390
 const WIDTH_STORAGE_KEY = 'chat-assistant-width'
+// 진행 중인 대화의 id. 이것만 남기고 대화 내용은 저장하지 않는다 — 내용까지 브라우저에
+// 두면 같은 기기에서 계정을 바꿨을 때 남의 대화가 보인다. id 만 남기면 이력은 서버에서
+// 받아 오고, 서버는 본인 질문만 돌려주므로 다른 계정의 id 로는 아무것도 오지 않는다.
+const CONVERSATION_STORAGE_KEY = 'chat-assistant-conversation'
 const maxWidth = () => Math.max(MIN_WIDTH, Math.floor(window.innerWidth / 2))
 const clampWidth = (value) => Math.min(Math.max(value, MIN_WIDTH), maxWidth())
 
@@ -61,7 +65,9 @@ export default function ChatAssistant() {
   const messagesEndRef = useRef(null)
   const [open, setOpen] = useState(false)
   const [question, setQuestion] = useState('')
-  const [conversationId, setConversationId] = useState(null)
+  const [conversationId, setConversationId] = useState(
+    () => globalThis.localStorage?.getItem(CONVERSATION_STORAGE_KEY) || null,
+  )
   const [messages, setMessages] = useState([WELCOME_MESSAGE])
   const [width, setWidth] = useState(() => {
     const stored = Number(globalThis.localStorage?.getItem(WIDTH_STORAGE_KEY))
@@ -75,6 +81,9 @@ export default function ChatAssistant() {
     mutationFn: (text) => askQuestion(text, conversationId),
     onSuccess: (data) => {
       setConversationId(data.conversationId)
+      if (data.conversationId) {
+        globalThis.localStorage?.setItem(CONVERSATION_STORAGE_KEY, data.conversationId)
+      }
       setMessages((current) => [...current, {
         id: data.questionId,
         role: 'assistant',
@@ -95,6 +104,50 @@ export default function ChatAssistant() {
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, mutation.isPending])
+
+  // 새로고침하면 컴포넌트 상태가 초기화돼 대화가 사라져 보였다. 저장해 둔 대화 id 로
+  // 서버에서 이력을 받아 복원한다. 실패하면 조용히 새 대화로 시작한다 — 이력을 못
+  // 불러온 것 때문에 질문 자체를 막을 이유는 없다.
+  const restoredRef = useRef(false)
+  useEffect(() => {
+    if (!open || restoredRef.current || !conversationId) return
+    restoredRef.current = true
+    let cancelled = false
+    fetchQuestionHistory({ conversationId, size: 50 })
+      .then((data) => {
+        const items = data?.items ?? []
+        if (cancelled) return
+        // 0건이면 남의 대화이거나 사라진 대화다. 그대로 두면 다음 질문이 이 id 를 실어
+        // 보내고 서버가 404 를 낸다(다른 사용자의 대화는 존재를 숨기려 404). 지우고
+        // 새 대화로 시작한다.
+        if (items.length === 0) {
+          globalThis.localStorage?.removeItem(CONVERSATION_STORAGE_KEY)
+          setConversationId(null)
+          return
+        }
+        const restored = items
+          .slice()
+          .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt))
+          .flatMap((item) => {
+            const turn = [{ id: `q-${item.questionId}`, role: 'user', content: item.question, sources: [] }]
+            if (item.answer) {
+              turn.push({
+                id: item.questionId,
+                role: 'assistant',
+                content: item.answer,
+                sources: item.sources ?? [],
+              })
+            }
+            return turn
+          })
+        setMessages([WELCOME_MESSAGE, ...restored])
+      })
+      .catch(() => {
+        globalThis.localStorage?.removeItem(CONVERSATION_STORAGE_KEY)
+        setConversationId(null)
+      })
+    return () => { cancelled = true }
+  }, [open, conversationId])
 
   const submit = () => {
     const text = question.trim()
