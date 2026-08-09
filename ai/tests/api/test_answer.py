@@ -191,3 +191,39 @@ def test_도구를_한_번도_못_부른_상한은_상한이_아니다(monkeypat
 
     assert response.status_code == 500
     assert response.json()["code"] == "MODEL_CALL_FAILED"
+
+
+def test_읽었는데_신고만_비면_읽은_것이_출처가_된다(monkeypatch):
+    """모델이 본문을 읽고 그 내용으로 답했는데 `usedWikiIds` 만 빠뜨린 경우.
+
+    실측(2026-08-09)에서 「브랜드 색상 코드가 뭐야?」·「연차가 며칠이야?」가 정확한 답을
+    내고도 출처 0건으로 저장됐다. 답을 못 한 것(FR-QNA-007)과 달리 **답은 했는데 근거만
+    사라진 것**이라 사용자에게는 출처 없는 답으로 보인다.
+
+    `build_response` 의 주석은 「출처를 0개로 만드는 것보다 과다 포함이 낫다」인데 폴백
+    조건이 `if report:` 였다 — 신고 자체가 오면 ID 가 비어도 폴백이 걸리지 않았다.
+    """
+    runtime = ScriptedAgentRuntime(
+        READ_BOTH,
+        report={"answer": "연차는 20일이고 다음 워크샵은 8월 12일입니다.",
+                "usedWikiIds": [], "usedScheduleIds": [], "questionType": "mixed"})
+
+    response = _post(monkeypatch, runtime)
+
+    assert response.status_code == 200
+    sources = response.json()["sources"]
+    assert [s["wikiId"] for s in sources if s["type"] == "wiki"] == ["101"]
+    assert [s["scheduleId"] for s in sources if s["type"] == "schedule"] == ["31"]
+
+
+def test_검색만_했으면_신고가_비어도_출처가_없다(monkeypatch):
+    """폴백이 없는 근거까지 만들어 내면 안 된다 — 읽은 기록이 없으면 그대로 비운다."""
+    runtime = ScriptedAgentRuntime(
+        [("search_wiki", {"scopeKey": "ALL", "query": "연차"})],
+        report={"answer": "위키에서 찾지 못했습니다.", "usedWikiIds": [],
+                "usedScheduleIds": [], "questionType": "wiki"})
+
+    response = _post(monkeypatch, runtime)
+
+    assert response.status_code == 200
+    assert response.json()["sources"] == []
