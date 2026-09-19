@@ -27,14 +27,24 @@ services:
       # Spring과 FastAPI는 이 값 하나를 공유한다. 실제 값은 Jenkins 환경 파일에만 둔다.
       INTERNAL_API_KEY: "${AI_INTERNAL_API_KEY:?AI_INTERNAL_API_KEY is required}"
       BACKEND_BASE_URL: "http://backend:8080"
-      # 운영 배포는 모든 LLM 호출을 SSAFY GMS의 Anthropic API로 고정한다.
+      # LLM 경로는 두 가지다. 둘 중 하나를 고르고 모델과 주소를 **짝지어** 정한다.
+      #
+      #   GMS 게이트웨이  ANTHROPIC_BASE_URL 을 그대로 둔다. 모델은 GMS 가 서빙하는
+      #                  이름이어야 한다 (예전 값: anthropic:claude-sonnet-4-6).
+      #   공식 API       환경 파일에 `ANTHROPIC_BASE_URL=` (빈 값) 을 둔다. 빈 값이면
+      #                  settings.py 가 SDK 기본 주소(api.anthropic.com)로 보낸다.
+      #
+      # 기본값은 공식 API 기준의 현행 세대다. GMS 로 되돌릴 때 AI_MODEL 을 함께 되돌리지
+      # 않으면 게이트웨이가 모르는 모델 이름을 받아 "model not found" 로 실패한다.
       AI_RUNTIME: "deepagents"
-      AI_MODEL: "anthropic:claude-sonnet-4-6"
-      AI_MODEL_FAST: "anthropic:claude-haiku-4-5-20251001"
-      AI_MODEL_QUALITY: "anthropic:claude-sonnet-4-6"
+      AI_MODEL: "${AI_MODEL:-anthropic:claude-sonnet-5}"
+      AI_MODEL_FAST: "${AI_MODEL_FAST:-anthropic:claude-haiku-4-5}"
+      AI_MODEL_QUALITY: "${AI_MODEL_QUALITY:-anthropic:claude-sonnet-5}"
       SCHEDULE_EXTRACTOR_PROVIDER: "anthropic"
-      SCHEDULE_EXTRACTOR_MODEL: "claude-haiku-4-5-20251001"
-      ANTHROPIC_BASE_URL: "https://gms.ssafy.io/gmsapi/api.anthropic.com"
+      SCHEDULE_EXTRACTOR_MODEL: "${SCHEDULE_EXTRACTOR_MODEL:-claude-haiku-4-5}"
+      # `-` 는 `:-` 와 다르다 — 환경 파일에 빈 값으로 두면 빈 값이 그대로 간다(=공식 API).
+      # 아예 적지 않으면 아래 GMS 주소가 쓰인다.
+      ANTHROPIC_BASE_URL: "${ANTHROPIC_BASE_URL-https://gms.ssafy.io/gmsapi/api.anthropic.com}"
       ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:?ANTHROPIC_API_KEY is required}"
       # 스캔 PDF OCR 은 Google Gemini 비전으로 읽는다 — GMS 게이트웨이의 ~100KB 본문
       # 제한 때문에 실제 스캔 페이지가 anthropic 경로에선 거의 다 실패한다(settings.py).
